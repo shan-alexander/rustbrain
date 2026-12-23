@@ -103,13 +103,7 @@ pub fn collect_crate_deps(workspace: &Path) -> Result<Vec<CrateDep>> {
         );
         if let Some(ws) = value.get("workspace").and_then(|v| v.as_table()) {
             if let Some(deps) = ws.get("dependencies") {
-                harvest_value_table(
-                    deps,
-                    "workspace",
-                    &rel,
-                    &lock_versions,
-                    &mut by_name,
-                );
+                harvest_value_table(deps, "workspace", &rel, &lock_versions, &mut by_name);
             }
         }
     }
@@ -152,7 +146,10 @@ pub fn write_crate_docs_notes(
     if deps.is_empty() {
         index.push_str("_No crates.io dependencies found in this workspace._\n");
     } else {
-        index.push_str(&format!("_{} unique crates.io package(s)._ \n\n", deps.len()));
+        index.push_str(&format!(
+            "_{} unique crates.io package(s)._ \n\n",
+            deps.len()
+        ));
         index.push_str("| Crate | docs.rs | Version | Kind |\n");
         index.push_str("|-------|---------|---------|------|\n");
         for d in &deps {
@@ -539,10 +536,7 @@ serde = "1"
             .path()
             .join("docs/references/crate-docs.generated.md")
             .is_file());
-        assert!(dir
-            .path()
-            .join("docs/references/crates/serde.md")
-            .is_file());
+        assert!(dir.path().join("docs/references/crates/serde.md").is_file());
         let note = fs::read_to_string(dir.path().join("docs/references/crates/serde.md")).unwrap();
         assert!(note.contains("https://docs.rs/serde"));
         assert!(note.contains("generated: true"));

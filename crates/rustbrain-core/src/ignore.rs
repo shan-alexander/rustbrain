@@ -122,7 +122,10 @@ impl IgnoreSet {
         }
         let anchored = line.starts_with('/');
         let dir_only = line.ends_with('/');
-        let mut body = line.trim_start_matches('/').trim_end_matches('/').to_string();
+        let mut body = line
+            .trim_start_matches('/')
+            .trim_end_matches('/')
+            .to_string();
         body = body.replace('\\', "/");
         if body.is_empty() {
             return;
@@ -250,9 +253,7 @@ fn glob_double_star(pat: &str, rel: &str, anchored: bool) -> bool {
         }
         // For first part with anchored, must be prefix
         if i == 0 && anchored && !part.contains('*') {
-            if !rel.starts_with(part)
-                && !rel.starts_with(&format!("{part}/"))
-            {
+            if !rel.starts_with(part) && !rel.starts_with(&format!("{part}/")) {
                 return false;
             }
             cursor = part.len().min(rel.len());
@@ -322,7 +323,11 @@ pub fn recommended_ignore_extras() -> &'static [&'static str] {
 }
 
 /// Write a `.rustbrainignore` file.
-pub fn write_rustbrainignore(workspace: &Path, import_gitignore: bool, extras: &[&str]) -> Result<PathBuf> {
+pub fn write_rustbrainignore(
+    workspace: &Path,
+    import_gitignore: bool,
+    extras: &[&str],
+) -> Result<PathBuf> {
     let path = workspace.join(".rustbrainignore");
     let mut out = String::from(
         "# rustbrain index ignore (gitignore-inspired)\n\
@@ -369,11 +374,7 @@ mod tests {
     #[test]
     fn custom_pattern_file() {
         let dir = tempdir().unwrap();
-        std::fs::write(
-            dir.path().join(".rustbrainignore"),
-            "data/\n*.parquet\n",
-        )
-        .unwrap();
+        std::fs::write(dir.path().join(".rustbrainignore"), "data/\n*.parquet\n").unwrap();
         let set = IgnoreSet::load(dir.path(), false).unwrap();
         assert!(set.is_ignored("data/x", false));
         assert!(set.is_ignored("foo.parquet", false));

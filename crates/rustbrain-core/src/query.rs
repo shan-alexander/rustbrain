@@ -180,16 +180,12 @@ impl Database {
         let (sql, bind_scope): (String, Option<(String, ScopeMainInclude, String)>) =
             if let Some(ref want) = opts.scope {
                 let clause = match opts.scope_main {
-                    ScopeMainInclude::Strict => {
-                        " AND n.scope = ?2 ".to_string()
-                    }
+                    ScopeMainInclude::Strict => " AND n.scope = ?2 ".to_string(),
                     ScopeMainInclude::HubsOnly => {
                         " AND (n.scope = ?2 OR n.id IN ('readme','changelog','roadmap','backlog')) "
                             .to_string()
                     }
-                    ScopeMainInclude::AllMain => {
-                        " AND (n.scope = ?2 OR n.scope = ?3) ".to_string()
-                    }
+                    ScopeMainInclude::AllMain => " AND (n.scope = ?2 OR n.scope = ?3) ".to_string(),
                 };
                 (
                     format!(
@@ -237,7 +233,10 @@ impl Database {
                 )?
                 .collect::<std::result::Result<Vec<_>, _>>()?,
             Some((want, _, _)) => stmt
-                .query_map(params![prepared.fts_match, want.as_str(), sql_limit], map_ranked_row)?
+                .query_map(
+                    params![prepared.fts_match, want.as_str(), sql_limit],
+                    map_ranked_row,
+                )?
                 .collect::<std::result::Result<Vec<_>, _>>()?,
         };
 
@@ -479,9 +478,9 @@ impl Database {
 
     /// Count nodes grouped by `node_type`.
     pub fn count_nodes_by_type(&self) -> Result<Vec<(String, usize)>> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT node_type, COUNT(*) FROM nodes GROUP BY node_type ORDER BY COUNT(*) DESC")?;
+        let mut stmt = self.conn.prepare(
+            "SELECT node_type, COUNT(*) FROM nodes GROUP BY node_type ORDER BY COUNT(*) DESC",
+        )?;
         let rows = stmt.query_map([], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, usize>(1)?))
         })?;
@@ -540,13 +539,13 @@ mod tests {
         };
         db.insert_node(&n1).unwrap();
         db.insert_node(&n2).unwrap();
-        db.index_fts("docs/a", "Something Else", "the raft algorithm", "").unwrap();
-        db.index_fts("docs/b", "Protocol", "tagged note about consensus", "raft").unwrap();
+        db.index_fts("docs/a", "Something Else", "the raft algorithm", "")
+            .unwrap();
+        db.index_fts("docs/b", "Protocol", "tagged note about consensus", "raft")
+            .unwrap();
         db.replace_node_tags("docs/b", &["raft".into()]).unwrap();
 
-        let hits = db
-            .search_ranked("raft", &QueryOptions::default())
-            .unwrap();
+        let hits = db.search_ranked("raft", &QueryOptions::default()).unwrap();
         assert!(hits.len() >= 2);
         // Tag match should beat pure body mention when scores are close, or at least appear
         assert!(hits.iter().any(|h| h.node.id == "docs/b"));

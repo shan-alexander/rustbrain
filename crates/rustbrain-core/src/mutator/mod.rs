@@ -27,10 +27,7 @@ mod imp {
     }
 
     /// Zero-copy extraction of a JSON field slice from raw bytes.
-    pub fn extract_json_field_slice<'a>(
-        json_bytes: &'a [u8],
-        path_expr: &str,
-    ) -> Option<&'a [u8]> {
+    pub fn extract_json_field_slice<'a>(json_bytes: &'a [u8], path_expr: &str) -> Option<&'a [u8]> {
         let path = parse_path(path_expr);
         find_value(json_bytes, &path).ok()
     }

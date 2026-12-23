@@ -101,10 +101,7 @@ pub fn detect_project_hub(rel: &Path) -> Option<ProjectHub> {
 
 /// True when `id` is a recognized project hub node.
 pub fn is_hub_node_id(id: &str) -> bool {
-    matches!(
-        id,
-        HUB_README | HUB_CHANGELOG | HUB_ROADMAP | HUB_BACKLOG
-    )
+    matches!(id, HUB_README | HUB_CHANGELOG | HUB_ROADMAP | HUB_BACKLOG)
 }
 
 /// True for release / history / version-oriented agent prompts.

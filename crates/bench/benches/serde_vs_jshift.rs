@@ -4,12 +4,12 @@
 //! cargo bench -p bench --bench serde_vs_jshift
 //! ```
 
-use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
-use jshift::{find_value, mutate_value, parse_path, JsonDoc, JsonView, TypedDoc};
 use bench::{
     large_catalog_json, sample_bundle, sample_doctor, sample_workspace, BrainBundleLite,
     WorkspaceMeta, WorkspaceMetaView,
 };
+use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
+use jshift::{find_value, mutate_value, parse_path, JsonDoc, JsonView, TypedDoc};
 
 fn bench_tiny_workspace_meta(c: &mut Criterion) {
     let meta = sample_workspace();
@@ -60,9 +60,7 @@ fn bench_doctor_report(c: &mut Criterion) {
         b.iter(|| serde_json::to_string_pretty(black_box(&report)).unwrap())
     });
     g.bench_function("serde_from_slice", |b| {
-        b.iter(|| {
-            serde_json::from_slice::<bench::DoctorReportLite>(black_box(&bytes)).unwrap()
-        })
+        b.iter(|| serde_json::from_slice::<bench::DoctorReportLite>(black_box(&bytes)).unwrap())
     });
     // jshift: sparse field reads from already-encoded doctor JSON (common agent pattern)
     g.bench_function("jshift_typeddoc_get_nodes_and_healthy", |b| {
@@ -136,19 +134,24 @@ fn bench_sparse_path_on_large_json(c: &mut Criterion) {
                 })
             },
         );
-        g.bench_with_input(BenchmarkId::new("jshift_find_value", n), &json, |b, json| {
-            b.iter(|| {
-                let p = parse_path("nodes[0].id");
-                find_value(black_box(json), &p).unwrap().len()
-            })
-        });
+        g.bench_with_input(
+            BenchmarkId::new("jshift_find_value", n),
+            &json,
+            |b, json| {
+                b.iter(|| {
+                    let p = parse_path("nodes[0].id");
+                    find_value(black_box(json), &p).unwrap().len()
+                })
+            },
+        );
     }
     g.finish();
 }
 
 fn bench_inplace_mutate(c: &mut Criterion) {
     let mut g = c.benchmark_group("05_inplace_field_patch");
-    let base = br#"{"version":1,"workspace":"/tmp/ws","status":"draft","noise":"yyyyyyyyyy"}"#.to_vec();
+    let base =
+        br#"{"version":1,"workspace":"/tmp/ws","status":"draft","noise":"yyyyyyyyyy"}"#.to_vec();
 
     g.bench_function("serde_value_set_and_to_vec", |b| {
         b.iter(|| {

@@ -105,9 +105,9 @@ mod imp {
                 for &(target_idx, w) in neighbors {
                     targets.push(target_idx);
                     weights.push(w);
-                    current_offset = current_offset.checked_add(1).ok_or_else(|| {
-                        BrainError::mmap("edge count overflow")
-                    })?;
+                    current_offset = current_offset
+                        .checked_add(1)
+                        .ok_or_else(|| BrainError::mmap("edge count overflow"))?;
                 }
                 row_offsets.push(current_offset);
             }
@@ -199,9 +199,8 @@ mod imp {
         /// Open and fully validate a `graph.mmap` file.
         pub fn open<P: AsRef<Path>>(path: P) -> Result<Self> {
             let file = File::open(path.as_ref())?;
-            let mmap = unsafe { Mmap::map(&file) }.map_err(|e| {
-                BrainError::mmap(format!("failed to memory-map graph file: {e}"))
-            })?;
+            let mmap = unsafe { Mmap::map(&file) }
+                .map_err(|e| BrainError::mmap(format!("failed to memory-map graph file: {e}")))?;
             Self::from_bytes(file, mmap)
         }
 
@@ -230,7 +229,12 @@ mod imp {
 
             let offsets_byte_start = HEADER_SIZE;
             let targets_byte_start = offsets_byte_start
-                .checked_add(node_count.checked_add(1).ok_or_else(|| BrainError::mmap("overflow"))? * 4)
+                .checked_add(
+                    node_count
+                        .checked_add(1)
+                        .ok_or_else(|| BrainError::mmap("overflow"))?
+                        * 4,
+                )
                 .ok_or_else(|| BrainError::mmap("overflow"))?;
             let weights_byte_start = targets_byte_start
                 .checked_add(edge_count * 4)
@@ -350,8 +354,8 @@ mod imp {
             if node_idx >= self.node_count {
                 return (Vec::new(), Vec::new());
             }
-            let start = read_u32(&self.mmap, self.offsets_byte_start + node_idx * 4)
-                .unwrap_or(0) as usize;
+            let start =
+                read_u32(&self.mmap, self.offsets_byte_start + node_idx * 4).unwrap_or(0) as usize;
             let end = read_u32(&self.mmap, self.offsets_byte_start + (node_idx + 1) * 4)
                 .unwrap_or(0) as usize;
             if start > end || end > self.edge_count {
@@ -383,8 +387,7 @@ mod imp {
                             continue;
                         }
                         let weight = weights[i] * curr_w;
-                        if let std::collections::hash_map::Entry::Vacant(e) =
-                            visited.entry(target)
+                        if let std::collections::hash_map::Entry::Vacant(e) = visited.entry(target)
                         {
                             e.insert(weight);
                             next_frontier.push((target, weight));
@@ -453,7 +456,9 @@ mod imp {
     }
 
     fn read_u16(buf: &[u8], off: usize) -> Result<u16> {
-        let end = off.checked_add(2).ok_or_else(|| BrainError::mmap("overflow"))?;
+        let end = off
+            .checked_add(2)
+            .ok_or_else(|| BrainError::mmap("overflow"))?;
         if end > buf.len() {
             return Err(BrainError::mmap("read_u16 out of bounds"));
         }
@@ -461,7 +466,9 @@ mod imp {
     }
 
     fn read_u32(buf: &[u8], off: usize) -> Result<u32> {
-        let end = off.checked_add(4).ok_or_else(|| BrainError::mmap("overflow"))?;
+        let end = off
+            .checked_add(4)
+            .ok_or_else(|| BrainError::mmap("overflow"))?;
         if end > buf.len() {
             return Err(BrainError::mmap("read_u32 out of bounds"));
         }
@@ -469,7 +476,9 @@ mod imp {
     }
 
     fn read_f32(buf: &[u8], off: usize) -> Result<f32> {
-        let end = off.checked_add(4).ok_or_else(|| BrainError::mmap("overflow"))?;
+        let end = off
+            .checked_add(4)
+            .ok_or_else(|| BrainError::mmap("overflow"))?;
         if end > buf.len() {
             return Err(BrainError::mmap("read_f32 out of bounds"));
         }

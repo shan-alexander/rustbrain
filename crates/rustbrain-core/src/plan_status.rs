@@ -112,10 +112,7 @@ pub struct PlanStatusDigest {
 impl PlanStatusDigest {
     /// Dense one-line summary for `Node.summary` / agent skimming.
     pub fn summary_line(&self) -> String {
-        let overall = self
-            .overall
-            .map(|s| s.as_str())
-            .unwrap_or("unspecified");
+        let overall = self.overall.map(|s| s.as_str()).unwrap_or("unspecified");
         format!(
             "plan status={overall} · open {} · done {} · cancelled {}",
             self.open, self.done, self.cancelled

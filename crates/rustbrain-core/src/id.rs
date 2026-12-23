@@ -197,9 +197,6 @@ mod tests {
     fn rel_path_strips_workspace() {
         let ws = PathBuf::from("/proj");
         let f = PathBuf::from("/proj/docs/a.md");
-        assert_eq!(
-            rel_path_from_workspace(&ws, &f),
-            PathBuf::from("docs/a.md")
-        );
+        assert_eq!(rel_path_from_workspace(&ws, &f), PathBuf::from("docs/a.md"));
     }
 }

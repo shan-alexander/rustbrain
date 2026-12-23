@@ -12,7 +12,9 @@
 
 use crate::error::Result;
 use crate::fts::{is_generic_topic, prepare_search_query, tokenize_query};
-use crate::hubs::{is_planning_intent, is_release_intent, HUB_BACKLOG, HUB_CHANGELOG, HUB_README, HUB_ROADMAP};
+use crate::hubs::{
+    is_planning_intent, is_release_intent, HUB_BACKLOG, HUB_CHANGELOG, HUB_README, HUB_ROADMAP,
+};
 use crate::query::{QueryOptions, RankedHit};
 use crate::storage::Database;
 use crate::types::{ContextBundle, ContextNode, ContextRole, Node, NodeType};
@@ -262,8 +264,7 @@ pub fn assemble_context(
                         continue;
                     }
                     if let Some(idx) = graph.index_of(&cand.node.id) {
-                        for (nidx, edge_w) in
-                            graph.k_hop_neighborhood(idx as usize, opts.hop_depth)
+                        for (nidx, edge_w) in graph.k_hop_neighborhood(idx as usize, opts.hop_depth)
                         {
                             if let Some(id) = graph.node_id(nidx as usize) {
                                 if seed_ids.contains(id) {
@@ -360,15 +361,11 @@ pub fn assemble_context(
             continue;
         }
         // Prefer a single README-family hub (root readme XOR from-readme harvest).
-        if is_readme_family(&cand.node.id)
-            && packed.iter().any(|n| is_readme_family(&n.id))
-        {
+        if is_readme_family(&cand.node.id) && packed.iter().any(|n| is_readme_family(&n.id)) {
             continue;
         }
         // Don't double-pack near-identical changelog paths if aliases collide.
-        if cand.node.id == HUB_CHANGELOG
-            && packed.iter().any(|n| n.id == HUB_CHANGELOG)
-        {
+        if cand.node.id == HUB_CHANGELOG && packed.iter().any(|n| n.id == HUB_CHANGELOG) {
             continue;
         }
         // Drop near-duplicate body text (harvested clones of the same prose).
@@ -547,14 +544,8 @@ fn is_readme_family(id: &str) -> bool {
 }
 
 fn excerpt_jaccard(a: &str, b: &str) -> f32 {
-    let ta: HashSet<&str> = a
-        .split_whitespace()
-        .filter(|w| w.len() > 2)
-        .collect();
-    let tb: HashSet<&str> = b
-        .split_whitespace()
-        .filter(|w| w.len() > 2)
-        .collect();
+    let ta: HashSet<&str> = a.split_whitespace().filter(|w| w.len() > 2).collect();
+    let tb: HashSet<&str> = b.split_whitespace().filter(|w| w.len() > 2).collect();
     if ta.is_empty() || tb.is_empty() {
         return 0.0;
     }
@@ -716,8 +707,8 @@ mod tests {
             hop_decay: 0.7,
             ..ContextOptions::default()
         };
-        let ctx = assemble_context(brain.database(), brain.brain_dir(), "alphaunique", &opts)
-            .unwrap();
+        let ctx =
+            assemble_context(brain.database(), brain.brain_dir(), "alphaunique", &opts).unwrap();
         assert!(!ctx.nodes.is_empty());
         assert!(ctx.tokens_used > 0);
         assert!(ctx.tokens_used <= opts.max_tokens + 64); // soft bound with estimator slack
@@ -755,8 +746,7 @@ mod tests {
             hop_decay: 0.5,
             ..ContextOptions::default()
         };
-        let ctx =
-            assemble_context(brain.database(), brain.brain_dir(), "topic", &opts).unwrap();
+        let ctx = assemble_context(brain.database(), brain.brain_dir(), "topic", &opts).unwrap();
         assert!(!ctx.nodes.is_empty());
         assert!(ctx.nodes.len() < 8, "budget should clip nodes");
     }
@@ -869,7 +859,9 @@ mod tests {
                     || n.id.contains("from-readme")
                     || n.excerpt
                         .as_ref()
-                        .map(|e| e.to_lowercase().contains("egui") || e.to_lowercase().contains("duckdb"))
+                        .map(|e| {
+                            e.to_lowercase().contains("egui") || e.to_lowercase().contains("duckdb")
+                        })
                         .unwrap_or(false)
             });
             assert!(
@@ -957,7 +949,8 @@ mod tests {
     #[test]
     fn dedups_near_identical_excerpts() {
         let dir = tempdir().unwrap();
-        let body = "Lightweight egui explorer with DuckDB CLI. Avoids Tauri completely.\n".repeat(3);
+        let body =
+            "Lightweight egui explorer with DuckDB CLI. Avoids Tauri completely.\n".repeat(3);
         std::fs::write(
             dir.path().join("README.md"),
             format!("# demotool\n\n{body}"),
@@ -966,9 +959,7 @@ mod tests {
         std::fs::create_dir_all(dir.path().join("docs/goals")).unwrap();
         std::fs::write(
             dir.path().join("docs/goals/from-readme.md"),
-            format!(
-                "---\nnode_type: goal\n---\n# Goals harvested from README\n\n{body}"
-            ),
+            format!("---\nnode_type: goal\n---\n# Goals harvested from README\n\n{body}"),
         )
         .unwrap();
         let mut brain = Brain::create(dir.path()).unwrap();

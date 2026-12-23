@@ -250,10 +250,7 @@ impl ContextBundle {
     /// Render as Markdown suitable for human reading or agent system prompts.
     pub fn to_markdown(&self) -> String {
         let mut out = String::new();
-        out.push_str(&format!(
-            "## rustbrain context for: `{}`\n\n",
-            self.prompt
-        ));
+        out.push_str(&format!("## rustbrain context for: `{}`\n\n", self.prompt));
         out.push_str(&format!(
             "- latency: {} µs | tokens: ~{}/{} | packed: {} | neighbors: {} | graph: {}n/{}e\n\n",
             self.latency_us,
@@ -325,37 +322,22 @@ impl ContextBundle {
                 n.hop,
                 n.score_hint
             ));
-            out.push_str(&format!(
-                "    <title>{}</title>\n",
-                xml_escape(&n.title)
-            ));
+            out.push_str(&format!("    <title>{}</title>\n", xml_escape(&n.title)));
             if let Some(s) = &n.summary {
-                out.push_str(&format!(
-                    "    <summary>{}</summary>\n",
-                    xml_escape(s)
-                ));
+                out.push_str(&format!("    <summary>{}</summary>\n", xml_escape(s)));
             }
             if let Some(ex) = &n.excerpt {
-                out.push_str(&format!(
-                    "    <excerpt>{}</excerpt>\n",
-                    xml_escape(ex)
-                ));
+                out.push_str(&format!("    <excerpt>{}</excerpt>\n", xml_escape(ex)));
             }
             if let Some(p) = &n.file_path {
-                out.push_str(&format!(
-                    "    <path>{}</path>\n",
-                    xml_escape(p)
-                ));
+                out.push_str(&format!("    <path>{}</path>\n", xml_escape(p)));
             }
             out.push_str("  </node>\n");
         }
         if !self.neighbor_ids.is_empty() {
             out.push_str("  <neighbors>\n");
             for id in &self.neighbor_ids {
-                out.push_str(&format!(
-                    "    <id>{}</id>\n",
-                    xml_escape(id)
-                ));
+                out.push_str(&format!("    <id>{}</id>\n", xml_escape(id)));
             }
             out.push_str("  </neighbors>\n");
         }

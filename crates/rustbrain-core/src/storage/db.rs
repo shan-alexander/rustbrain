@@ -125,11 +125,9 @@ impl Database {
         // Refresh FTS tags densify without full reindex of body.
         let title: Option<String> = self
             .conn
-            .query_row(
-                "SELECT title FROM nodes WHERE id = ?1",
-                [node_id],
-                |row| row.get(0),
-            )
+            .query_row("SELECT title FROM nodes WHERE id = ?1", [node_id], |row| {
+                row.get(0)
+            })
             .optional()?;
         let content = self.get_fts_content(node_id)?.unwrap_or_default();
         let mut tags = self.get_tags_for_node(node_id)?;
@@ -160,11 +158,9 @@ impl Database {
     pub fn get_node_scope(&self, node_id: &str) -> Result<Option<String>> {
         let v: Option<String> = self
             .conn
-            .query_row(
-                "SELECT scope FROM nodes WHERE id = ?1",
-                [node_id],
-                |row| row.get(0),
-            )
+            .query_row("SELECT scope FROM nodes WHERE id = ?1", [node_id], |row| {
+                row.get(0)
+            })
             .optional()?;
         Ok(v)
     }
@@ -236,8 +232,10 @@ impl Database {
 
     /// Clear all pending links originating from `source_id` (before re-resolve).
     pub fn clear_pending_links_for(&self, source_id: &str) -> Result<()> {
-        self.conn
-            .execute("DELETE FROM pending_links WHERE source_id = ?1", [source_id])?;
+        self.conn.execute(
+            "DELETE FROM pending_links WHERE source_id = ?1",
+            [source_id],
+        )?;
         Ok(())
     }
 
@@ -246,7 +244,10 @@ impl Database {
         conn: &Connection,
         source_id: &str,
     ) -> Result<()> {
-        conn.execute("DELETE FROM pending_links WHERE source_id = ?1", [source_id])?;
+        conn.execute(
+            "DELETE FROM pending_links WHERE source_id = ?1",
+            [source_id],
+        )?;
         Ok(())
     }
 
@@ -428,9 +429,7 @@ impl Database {
             "SELECT id, node_type, title, file_path, symbol_hash, summary, content_hash, scope, created_at, updated_at
              FROM nodes WHERE id = ?1",
         )?;
-        let node = stmt
-            .query_row(params![id], Self::map_node_row)
-            .optional()?;
+        let node = stmt.query_row(params![id], Self::map_node_row).optional()?;
         Ok(node)
     }
 
@@ -482,25 +481,23 @@ impl Database {
 
     /// Number of unresolved WikiLink / symbol refs in `pending_links`.
     pub fn count_pending_links(&self) -> Result<usize> {
-        let count: usize = self
-            .conn
-            .query_row("SELECT COUNT(*) FROM pending_links", [], |row| row.get(0))?;
+        let count: usize =
+            self.conn
+                .query_row("SELECT COUNT(*) FROM pending_links", [], |row| row.get(0))?;
         Ok(count)
     }
 
     /// Number of AST symbol anchor rows.
     pub fn count_symbol_anchors(&self) -> Result<usize> {
-        let count: usize = self
-            .conn
-            .query_row("SELECT COUNT(*) FROM symbol_anchors", [], |row| row.get(0))?;
+        let count: usize =
+            self.conn
+                .query_row("SELECT COUNT(*) FROM symbol_anchors", [], |row| row.get(0))?;
         Ok(count)
     }
 
     /// All node IDs in stable ascending order (CSR index order).
     pub fn get_all_node_ids(&self) -> Result<Vec<String>> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT id FROM nodes ORDER BY id ASC")?;
+        let mut stmt = self.conn.prepare("SELECT id FROM nodes ORDER BY id ASC")?;
         let rows = stmt.query_map([], |row| row.get(0))?;
         let mut ids = Vec::new();
         for r in rows {
@@ -584,7 +581,9 @@ impl Database {
 
         let mut aliases: HashMap<String, String> = HashMap::new();
         {
-            let mut stmt = self.conn.prepare("SELECT alias, node_id FROM node_aliases")?;
+            let mut stmt = self
+                .conn
+                .prepare("SELECT alias, node_id FROM node_aliases")?;
             let rows = stmt.query_map([], |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
             })?;
@@ -634,12 +633,7 @@ impl Database {
                     .or_else(|| {
                         // bare name via aliases/titles
                         crate::symbols::parse_symbol_path(sym_path).and_then(|s| {
-                            crate::id::resolve_link_target(
-                                &s.symbol_name,
-                                &ids,
-                                &aliases,
-                                &titles,
-                            )
+                            crate::id::resolve_link_target(&s.symbol_name, &ids, &aliases, &titles)
                         })
                     })
             } else {
@@ -694,8 +688,10 @@ mod tests {
         let db = Database::open_in_memory().unwrap();
         let n = sample_node("docs/raft");
         db.insert_node(&n).unwrap();
-        db.index_fts(&n.id, &n.title, "raft consensus protocol", "raft").unwrap();
-        db.index_fts(&n.id, &n.title, "raft consensus protocol v2", "raft").unwrap();
+        db.index_fts(&n.id, &n.title, "raft consensus protocol", "raft")
+            .unwrap();
+        db.index_fts(&n.id, &n.title, "raft consensus protocol v2", "raft")
+            .unwrap();
         assert_eq!(db.count_fts_rows().unwrap(), 1);
         let hits = db.search_fts("raft").unwrap();
         assert_eq!(hits.len(), 1);

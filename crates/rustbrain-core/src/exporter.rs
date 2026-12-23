@@ -66,10 +66,7 @@ impl BrainExporter {
     ) -> Result<()> {
         let mut nodes = db.get_all_nodes()?;
         if let Some(sc) = scope {
-            nodes.retain(|n| {
-                n.scope == sc
-                    || crate::hubs::is_hub_node_id(&n.id)
-            });
+            nodes.retain(|n| n.scope == sc || crate::hubs::is_hub_node_id(&n.id));
         }
         if decouple_ast {
             nodes.retain(|n| n.node_type != NodeType::Symbol);
