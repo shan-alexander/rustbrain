@@ -286,9 +286,11 @@ fn bench_query_variants(c: &mut Criterion) {
 
     g.bench_function("with_symbols_raft", |b| {
         b.iter(|| {
-            let mut opts = QueryOptions::default();
-            opts.limit = 25;
-            opts.no_symbols = false;
+            let opts = QueryOptions {
+                limit: 25,
+                no_symbols: false,
+                ..Default::default()
+            };
             let hits = brain
                 .query_ranked(black_box(KEYWORD_RAFT), black_box(&opts))
                 .unwrap();

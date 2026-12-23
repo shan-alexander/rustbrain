@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 /// First-class domain node types in a rustbrain repository.
 ///
 /// Serialized as `snake_case` strings in YAML frontmatter and SQLite.
-/// Root hubs: `CHANGELOG.md` → [`Changelog`], `ROADMAP.md` / `BACKLOG.md` → [`Plan`].
+/// Root hubs: `CHANGELOG.md` → [`Changelog`](NodeType::Changelog), `ROADMAP.md` / `BACKLOG.md` → [`Plan`](NodeType::Plan).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NodeType {
@@ -23,7 +23,7 @@ pub enum NodeType {
     Concept,
     /// Time-bound investigation (comparison, diagnosis, data/bench review, options).
     ///
-    /// Often agent-authored and dated; may recommend but is **not** a decision (see [`Adr`]).
+    /// Often agent-authored and dated; may recommend but is **not** a decision (see [`Adr`](NodeType::Adr)).
     /// Can link to many goals, concepts, edge cases, and symbols without implying a DAG step.
     Analysis,
     /// Codebase AST entity (function, struct, trait, module) from Tree-Sitter.

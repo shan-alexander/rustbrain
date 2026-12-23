@@ -9,7 +9,7 @@
 //! - **No invention:** never create stub notes or free-form prose.
 //!
 //! Phase 0 closes the `pending_links` ledger when targets now resolve uniquely.
-//! Phase 1 (`discover`) compiles a [`LinkLexicon`] and scans note bodies with
+//! Phase 1 (`discover`) compiles a `LinkLexicon` and scans note bodies with
 //! Aho–Corasick for unmarked entity mentions.
 
 use crate::error::{BrainError, Result};
@@ -1004,6 +1004,7 @@ fn plan_pending_no_file(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn plan_pending_for_file(
     source_id: &str,
     rel: &str,
@@ -1574,6 +1575,7 @@ fn is_stop_surface(lower: &str) -> bool {
     ) || lower.len() <= 2
 }
 
+#[allow(clippy::too_many_arguments)]
 fn plan_discover_for_file(
     source: &Node,
     rel: &str,

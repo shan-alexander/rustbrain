@@ -555,6 +555,7 @@ enum ScopesCmd {
 }
 
 /// Apply explicit `--scope` or CWD auto-detect into query/context options.
+#[allow(clippy::too_many_arguments)]
 fn apply_scope_cli(
     opts_scope: &mut Option<String>,
     opts_main_scope: &mut String,

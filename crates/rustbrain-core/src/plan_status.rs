@@ -62,8 +62,7 @@ impl PlanStatus {
             .trim()
             .trim_matches(|c: char| c == '"' || c == '\'' || c == '`')
             .to_ascii_lowercase()
-            .replace('-', "_")
-            .replace(' ', "_");
+            .replace(['-', ' '], "_");
         match t.as_str() {
             "backlog" | "todo" | "to_do" | "open" | "pending" | "queued" | "queue" | "later"
             | "icebox" => Some(Self::Backlog),
@@ -179,7 +178,7 @@ pub fn densify_plan(frontmatter_status: Option<&str>, body: &str) -> PlanStatusD
             section_status = PlanStatus::parse(&h).or_else(|| {
                 // heading may be longer: "In Progress (this week)"
                 h.split_whitespace()
-                    .find_map(|w| PlanStatus::parse(w))
+                    .find_map(PlanStatus::parse)
                     .or_else(|| {
                         for key in [
                             "in_progress",
@@ -329,10 +328,9 @@ fn parse_tagged_bullet(rest: &str) -> Option<(PlanStatus, String)> {
 
 fn section_body(body: &str, name: &str) -> Option<String> {
     let name = name.to_ascii_lowercase();
-    let mut lines = body.lines().peekable();
     let mut out = String::new();
     let mut in_sec = false;
-    while let Some(line) = lines.next() {
+    for line in body.lines() {
         let t = line.trim();
         if let Some(rest) = t.strip_prefix('#') {
             let heading = rest.trim_start_matches('#').trim().to_ascii_lowercase();

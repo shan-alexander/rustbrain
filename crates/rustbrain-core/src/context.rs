@@ -625,7 +625,7 @@ fn truncate_excerpt(s: &str, max_chars: usize) -> String {
 fn to_context_node(c: &Candidate) -> ContextNode {
     ContextNode {
         id: c.node.id.clone(),
-        node_type: c.node.node_type.clone(),
+        node_type: c.node.node_type,
         title: c.node.title.clone(),
         summary: c.node.summary.clone(),
         excerpt: c.excerpt.clone(),

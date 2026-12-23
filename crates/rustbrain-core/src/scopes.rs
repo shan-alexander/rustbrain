@@ -452,10 +452,8 @@ fn expand_member_pattern(workspace: &Path, pat: &str) -> Result<Vec<String>> {
             } else {
                 format!("{}/{}/{}", normalize_rel(parent), name, rest)
             };
-            if workspace.join(&candidate).is_dir() || rest.is_empty() {
-                if workspace.join(&candidate).is_dir() {
-                    v.push(normalize_rel(&candidate));
-                }
+            if workspace.join(&candidate).is_dir() {
+                v.push(normalize_rel(&candidate));
             }
         }
         v.sort();
@@ -1165,7 +1163,7 @@ pub fn import_brain(
         add_scope(
             &target_workspace,
             &scope_id,
-            &[dest_rel.clone()],
+            std::slice::from_ref(&dest_rel),
             &[],
             ScopeSource::Imported,
         )?;
@@ -1186,6 +1184,7 @@ pub fn import_brain(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn copy_markdown_tree(
     source_root: &Path,
     dir: &Path,
