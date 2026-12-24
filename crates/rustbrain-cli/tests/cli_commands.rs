@@ -120,3 +120,45 @@ fn bootstrap_doctor_note_query_filters() {
         .success()
         .stdout(predicate::str::contains("rustbrain context"));
 }
+
+#[test]
+fn sync_drops_deleted_notes_and_keeps_imported_ones() {
+    let shared = tempdir().unwrap();
+    fs::create_dir_all(shared.path().join("docs")).unwrap();
+    fs::write(
+        shared.path().join("docs/shared.md"),
+        "# Shared Note\n\nFrom the other repo.\n",
+    )
+    .unwrap();
+    let bundle = shared.path().join("team.brainbundle");
+    let run = |dir: &std::path::Path, args: &[&str]| {
+        cargo_bin_cmd!("rustbrain")
+            .current_dir(dir)
+            .args(args)
+            .assert()
+            .success()
+    };
+    run(shared.path(), &["init", "."]);
+    run(shared.path(), &["sync"]);
+    run(
+        shared.path(),
+        &["export", "--out", bundle.to_str().unwrap()],
+    );
+
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir_all(root.join("docs")).unwrap();
+    fs::write(root.join("docs/raft.md"), "# Raft\n\nLeader election.\n").unwrap();
+    fs::write(root.join("docs/a.md"), "# A\n\nSee [[raft]].\n").unwrap();
+    run(root, &["init", "."]);
+    run(root, &["sync"]);
+    run(root, &["import", "--input", bundle.to_str().unwrap()]);
+    run(root, &["query", "election"]).stdout(predicate::str::contains("docs/raft"));
+
+    fs::remove_file(root.join("docs/raft.md")).unwrap();
+    run(root, &["sync"]).stderr(predicate::str::contains("removed 1 node(s)"));
+    run(root, &["query", "election"]).stdout(predicate::str::contains("docs/raft").not());
+    run(root, &["graph", "docs/shared"]).stdout(predicate::str::contains("Shared Note"));
+
+    run(root, &["sync"]).stderr(predicate::str::contains("removed").not());
+}

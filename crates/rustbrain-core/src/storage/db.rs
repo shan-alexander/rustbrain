@@ -21,6 +21,14 @@ pub struct Database {
     pub(crate) conn: Connection,
 }
 
+/// Outcome of [`Database::prune_indexed_nodes`].
+pub(crate) struct PrunedNodes {
+    /// Nodes deleted.
+    pub removed: usize,
+    /// `(node id, file path)` of surviving nodes whose authored link lost its target.
+    pub link_sources: Vec<(String, String)>,
+}
+
 impl Database {
     /// Open or create a database at `path`, apply pragmas, and run migrations.
     pub fn open<P: AsRef<Path>>(path: P) -> Result<Self> {
@@ -167,7 +175,7 @@ impl Database {
 
     /// Fetch content_hash for a node if present.
     pub fn get_content_hash(&self, node_id: &str) -> Result<Option<String>> {
-        let v: Option<String> = self
+        let v: Option<Option<String>> = self
             .conn
             .query_row(
                 "SELECT content_hash FROM nodes WHERE id = ?1",
@@ -175,7 +183,7 @@ impl Database {
                 |row| row.get(0),
             )
             .optional()?;
-        Ok(v)
+        Ok(v.flatten())
     }
 
     /// Insert or update a weighted edge. Both endpoints must exist.
@@ -504,6 +512,91 @@ impl Database {
             ids.push(r?);
         }
         Ok(ids)
+    }
+
+    /// `(id, file_path)` of every node that names a source file and carries a content hash.
+    pub(crate) fn list_file_backed_nodes(&self) -> Result<Vec<(String, String)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, file_path FROM nodes
+             WHERE file_path IS NOT NULL AND content_hash IS NOT NULL",
+        )?;
+        let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Delete those of `candidates` that were indexed from disk, in one transaction.
+    ///
+    /// The indexer always stores searchable text and a bundle import never does, so
+    /// candidates without text are imported nodes and are left alone. Sources of
+    /// authored links into the deleted nodes lose their content hash, so the next
+    /// index pass reads their links again even if this process stops first.
+    pub(crate) fn prune_indexed_nodes(&self, candidates: &[String]) -> Result<PrunedNodes> {
+        self.with_transaction(|conn| {
+            conn.execute_batch(
+                "CREATE TEMP TABLE IF NOT EXISTS stale_nodes (
+                     id TEXT PRIMARY KEY, symbol_hash INTEGER
+                 ) WITHOUT ROWID;
+                 DELETE FROM temp.stale_nodes;",
+            )?;
+            {
+                let mut insert = conn.prepare(
+                    "INSERT OR IGNORE INTO temp.stale_nodes (id, symbol_hash)
+                     SELECT id, symbol_hash FROM nodes WHERE id = ?1",
+                )?;
+                for id in candidates {
+                    insert.execute([id])?;
+                }
+            }
+            // One scan of the FTS table: node_id is not indexed there.
+            conn.execute(
+                "DELETE FROM temp.stale_nodes WHERE id NOT IN
+                     (SELECT node_id FROM node_fts WHERE length(content) > 0)",
+                [],
+            )?;
+
+            let link_sources: Vec<(String, String)> = {
+                let mut stmt = conn.prepare(
+                    "SELECT DISTINCT n.id, n.file_path
+                     FROM temp.stale_nodes s
+                     JOIN edges e ON e.target_id = s.id
+                     JOIN nodes n ON n.id = e.source_id
+                     WHERE e.relation_type IN ('relates_to', 'anchors', 'doc_links')
+                       AND n.file_path IS NOT NULL
+                       AND n.id NOT IN (SELECT id FROM temp.stale_nodes)",
+                )?;
+                let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+                rows.collect::<rusqlite::Result<_>>()?
+            };
+            {
+                let mut forget =
+                    conn.prepare("UPDATE nodes SET content_hash = NULL WHERE id = ?1")?;
+                for (id, _) in &link_sources {
+                    forget.execute([id])?;
+                }
+            }
+
+            conn.execute(
+                "DELETE FROM node_fts WHERE node_id IN (SELECT id FROM temp.stale_nodes)",
+                [],
+            )?;
+            // Edges, tags, aliases and pending links cascade.
+            let removed = conn.execute(
+                "DELETE FROM nodes WHERE id IN (SELECT id FROM temp.stale_nodes)",
+                [],
+            )?;
+            conn.execute(
+                "DELETE FROM symbol_anchors
+                 WHERE symbol_hash IN (SELECT symbol_hash FROM temp.stale_nodes)
+                   AND symbol_hash NOT IN
+                       (SELECT symbol_hash FROM nodes WHERE symbol_hash IS NOT NULL)",
+                [],
+            )?;
+            conn.execute_batch("DELETE FROM temp.stale_nodes;")?;
+            Ok(PrunedNodes {
+                removed,
+                link_sources,
+            })
+        })
     }
 
     /// Full edge records (relation_type preserved).

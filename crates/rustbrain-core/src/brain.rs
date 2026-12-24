@@ -144,7 +144,8 @@ impl Brain {
     ///
     /// Unchanged files (matching `content_hash`) are skipped. WikiLinks and
     /// `symbol:…` refs that cannot be resolved are stored as pending links and
-    /// retried at the end of the run (and on later syncs).
+    /// retried at the end of the run (and on later syncs). Notes and symbols whose
+    /// source is gone are removed; nodes from [`Self::import`] are kept.
     pub fn sync(&mut self) -> Result<SyncStats> {
         let db_path = self.brain_dir.join("db.sqlite");
         let db = Database::open(&db_path)?;

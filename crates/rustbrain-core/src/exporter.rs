@@ -112,6 +112,9 @@ pub struct BrainImporter;
 impl BrainImporter {
     /// Import a `.brainbundle` into the database (upsert nodes, then edges).
     ///
+    /// Writes no FTS text, which is how sync tells imported nodes (kept) from
+    /// indexed ones (removed once their file is gone).
+    ///
     /// Runs inside a single transaction. Edge FK failures abort the import
     /// (integrity over partial success).
     ///
