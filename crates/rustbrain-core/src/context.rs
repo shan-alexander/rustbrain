@@ -19,13 +19,16 @@ use crate::query::{QueryOptions, RankedHit};
 use crate::storage::Database;
 use crate::types::{ContextBundle, ContextNode, ContextRole, Node, NodeType};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+#[cfg(feature = "mmap")]
+use std::collections::HashMap;
+use std::collections::HashSet;
 use std::path::Path;
 use std::time::Instant;
 
 /// Max characters of body excerpt packed per note/seed.
 const MAX_EXCERPT_CHARS: usize = 900;
 /// Max characters for symbol neighbor excerpts (usually doc comments).
+#[cfg(feature = "mmap")]
 const MAX_SYMBOL_EXCERPT_CHARS: usize = 280;
 /// Soft cap on packed symbol neighbors even when hop_to_symbols is on.
 const MAX_PACKED_SYMBOL_NEIGHBORS: usize = 8;
@@ -245,8 +248,10 @@ pub fn assemble_context(
         }
     }
 
-    let mut graph_nodes = 0usize;
-    let mut graph_edges = 0usize;
+    #[cfg_attr(not(feature = "mmap"), allow(unused_mut))]
+    let (mut graph_nodes, mut graph_edges) = (0usize, 0usize);
+    #[cfg(not(feature = "mmap"))]
+    let _ = brain_dir;
     let mut neighbor_ids: Vec<String> = Vec::new();
 
     #[cfg(feature = "mmap")]
@@ -419,12 +424,14 @@ pub fn assemble_context(
     })
 }
 
+#[cfg(feature = "mmap")]
 enum SymbolQuality {
     Drop,
     Keep { boost: f32 },
 }
 
 /// Drop theme consts / short noise; boost query-matching or method-like symbols.
+#[cfg(feature = "mmap")]
 fn symbol_neighbor_quality(node: &Node, query_tokens: &[String]) -> SymbolQuality {
     let title = node.title.to_lowercase();
     let id = node.id.to_lowercase();
@@ -905,6 +912,7 @@ mod tests {
         assert!(ex.to_lowercase().contains("egui") || ex.contains("Alpha"));
     }
 
+    #[cfg(feature = "obsidian")]
     #[test]
     fn prefers_adr_seed_over_symbol_neighbor() {
         let dir = tempdir().unwrap();

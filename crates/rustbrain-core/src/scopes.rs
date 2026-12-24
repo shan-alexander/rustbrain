@@ -1570,6 +1570,7 @@ version = "0.1.0"
         assert_eq!(a.package_name.as_deref(), Some("pkg_a"));
     }
 
+    #[cfg(feature = "ast")]
     #[test]
     fn multi_scope_index_and_query_filter() {
         use crate::{Brain, QueryOptions};

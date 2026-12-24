@@ -31,7 +31,7 @@
 //! | Feature | Default | Purpose |
 //! |---------|---------|---------|
 //! | `ast` | yes | Tree-sitter Rust symbol extraction |
-//! | `obsidian` | yes | WikiLinks, frontmatter, Canvas |
+//! | `obsidian` | yes | WikiLinks, frontmatter, Canvas, `apply_links` |
 //! | `mmap` | yes | CSR `graph.mmap` |
 //! | `watch` | no | Debounced filesystem watcher |
 //! | `jshift` | no | Sparse path / in-place JSON helpers (not a serde_json replacement; see `docs/JSON_STACK.md`) |
@@ -39,6 +39,7 @@
 
 #![warn(missing_docs)]
 
+#[cfg(feature = "obsidian")]
 pub mod apply_links;
 #[cfg(feature = "ast")]
 pub mod ast;
@@ -71,6 +72,7 @@ pub mod symbols;
 pub mod types;
 pub mod watch;
 
+#[cfg(feature = "obsidian")]
 pub use apply_links::{
     apply_links, ApplyEdit, ApplyKind, ApplyOptions, ApplyReport, ApplyStyle, ApplyTier,
 };

@@ -10,9 +10,9 @@
 //! 5. Compiles `.brain/graph.mmap` when the `mmap` feature is on
 
 use crate::error::{BrainError, Result};
-use crate::id::{
-    content_hash, node_id_from_rel_path, rel_path_from_workspace, resolve_link_target,
-};
+#[cfg(feature = "obsidian")]
+use crate::id::resolve_link_target;
+use crate::id::{content_hash, node_id_from_rel_path, rel_path_from_workspace};
 use crate::ignore::IgnoreSet;
 use crate::storage::Database;
 use crate::types::{Edge, Node, NodeType, SyncStats};
@@ -141,6 +141,7 @@ impl WorkspaceIndexer {
             .map(|h| h.node_id().to_string())
             .unwrap_or_else(|| node_id_from_rel_path(&rel));
 
+        #[cfg_attr(not(feature = "obsidian"), allow(unused_mut))]
         let mut scope = self.owner_scope(&rel_str);
         // Frontmatter `scope:` may override path ownership when multi-brain and id is known.
         if self.scopes.is_multi() {
@@ -184,7 +185,7 @@ impl WorkspaceIndexer {
         #[cfg(feature = "obsidian")]
         let (frontmatter, body) = crate::obsidian::parse_frontmatter(&content);
         #[cfg(not(feature = "obsidian"))]
-        let (frontmatter, body): (Option<()>, &str) = (None, content.as_ref());
+        let body: &str = content.as_ref();
 
         let title = resolve_title(
             #[cfg(feature = "obsidian")]
@@ -296,8 +297,6 @@ impl WorkspaceIndexer {
         // Collect wikilinks before the transaction writes.
         #[cfg(feature = "obsidian")]
         let wikilinks = crate::obsidian::extract_wikilinks(body);
-        #[cfg(not(feature = "obsidian"))]
-        let wikilinks: Vec<RawLink> = Vec::new();
 
         // Architecture plan: symbol:crate::module::Name anchors in notes.
         let symbol_refs = crate::symbols::extract_symbol_refs(body);
@@ -340,7 +339,6 @@ impl WorkspaceIndexer {
             }
             #[cfg(not(feature = "obsidian"))]
             {
-                let _ = &wikilinks;
                 Vec::new()
             }
         };
@@ -659,7 +657,8 @@ impl WorkspaceIndexer {
         doc_comment: Option<&str>,
         stats: &mut SyncStats,
     ) -> Result<()> {
-        let now = Utc::now().timestamp();
+        #[cfg(not(feature = "obsidian"))]
+        let _ = &stats;
         let doc_plain = doc_comment.map(strip_rustdoc_prefixes).unwrap_or_default();
 
         self.db.with_transaction(|conn| {
@@ -676,6 +675,7 @@ impl WorkspaceIndexer {
             // WikiLink extraction lives under the `obsidian` feature (default on).
             #[cfg(feature = "obsidian")]
             {
+                let now = Utc::now().timestamp();
                 let wikis = crate::obsidian::extract_wikilinks(&doc_plain);
                 for w in wikis {
                     let target = w.target_node.trim();
@@ -956,16 +956,12 @@ impl<T> OptionalCompat<T> for std::result::Result<T, rusqlite::Error> {
     }
 }
 
-#[cfg(not(feature = "obsidian"))]
-struct RawLink {
-    target_node: String,
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use tempfile::tempdir;
 
+    #[cfg(feature = "obsidian")]
     #[test]
     fn index_workspace_and_fts_idempotent() {
         let dir = tempdir().unwrap();
@@ -1014,6 +1010,7 @@ mod tests {
         assert!(hits.iter().any(|n| n.id.contains("raft")));
     }
 
+    #[cfg(feature = "ast")]
     #[test]
     fn strip_rustdoc_prefixes_keeps_wikilink() {
         let raw = "/// Primary engine. See [[use-sqlite]].\n/// Second line.";
@@ -1080,6 +1077,34 @@ impl StorageEngine {
                 || e.target_id.contains("docs/adr/use-sqlite")));
     }
 
+    /// Without `obsidian`, notes are still indexed and searchable as plain Markdown;
+    /// frontmatter types and WikiLinks are not interpreted.
+    #[cfg(not(feature = "obsidian"))]
+    #[test]
+    fn plain_markdown_indexes_without_obsidian() {
+        let dir = tempdir().unwrap();
+        let docs = dir.path().join("docs");
+        std::fs::create_dir_all(&docs).unwrap();
+        std::fs::write(
+            docs.join("raft.md"),
+            "---\nnode_type: adr\n---\n# Raft Consensus\nSee [[log-compaction]].\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(dir.path().join(".brain")).unwrap();
+        let db = Database::open(dir.path().join(".brain/db.sqlite")).unwrap();
+        let indexer = WorkspaceIndexer::new(db, dir.path());
+
+        let stats = indexer.index_workspace().unwrap();
+        assert_eq!(stats.markdown_files, 1);
+        assert_eq!(stats.edges_created, 0);
+        assert_eq!(stats.edges_pending, 0);
+        let hits = indexer.database().search_fts("consensus").unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].title, "Raft Consensus");
+        assert_eq!(hits[0].node_type, NodeType::Concept);
+    }
+
+    #[cfg(feature = "obsidian")]
     #[test]
     fn pending_link_then_resolve() {
         let dir = tempdir().unwrap();
@@ -1107,6 +1132,7 @@ impl StorageEngine {
         assert!(s2.edges_created >= 1 || indexer.database().count_edges().unwrap() >= 1);
     }
 
+    #[cfg(feature = "obsidian")]
     #[test]
     fn plan_note_status_densified_in_fts() {
         let dir = tempdir().unwrap();

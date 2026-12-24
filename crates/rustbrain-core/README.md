@@ -354,7 +354,7 @@ for a in report.actions {
 | Feature | Default | Description |
 |---------|---------|-------------|
 | `ast` | ✓ | Tree-sitter Rust symbol extraction |
-| `obsidian` | ✓ | WikiLinks, YAML frontmatter, Canvas |
+| `obsidian` | ✓ | WikiLinks, YAML frontmatter, Canvas, `apply_links` |
 | `mmap` | ✓ | CSR `graph.mmap` reader/compiler |
 | `watch` | | Debounced filesystem watcher (`notify`) |
 | `jshift` | | Optional sparse JSON path helpers (not a serde_json replacement) |

@@ -571,12 +571,17 @@ mod stub {
     use crate::error::{BrainError, Result};
     use std::path::Path;
 
+    /// On-disk format version (same value as with the `mmap` feature on).
     pub const MMAP_VERSION: u32 = 1;
+    /// Fixed header size in bytes.
     pub const HEADER_SIZE: usize = 64;
+    /// File magic.
     pub const MAGIC_BYTES: &[u8; 8] = b"RBRNMAP1";
 
+    /// Stand-in for the CSR compiler; every call reports the feature as disabled.
     pub struct CsrCompiler;
     impl CsrCompiler {
+        /// Always returns [`BrainError::FeatureDisabled`] without the `mmap` feature.
         pub fn compile<P: AsRef<Path>>(
             _output_path: P,
             _node_ids: &[String],
@@ -588,8 +593,10 @@ mod stub {
         }
     }
 
+    /// Stand-in for the CSR reader; every call reports the feature as disabled.
     pub struct CsrMmapGraph;
     impl CsrMmapGraph {
+        /// Always returns [`BrainError::FeatureDisabled`] without the `mmap` feature.
         pub fn open<P: AsRef<Path>>(_path: P) -> Result<Self> {
             Err(BrainError::FeatureDisabled("mmap"))
         }

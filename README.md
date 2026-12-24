@@ -368,7 +368,7 @@ Ignore dialect + CLI details: [docs/CLI.md](docs/CLI.md).
 | Feature | Default | Description |
 |---|---|---|
 | `ast` | ✓ | Tree-sitter Rust indexing |
-| `obsidian` | ✓ | WikiLinks / frontmatter / Canvas |
+| `obsidian` | ✓ | WikiLinks / frontmatter / Canvas / `apply_links` |
 | `mmap` | ✓ | CSR `graph.mmap` |
 | `watch` | | Debounced watcher |
 | `jshift` | | Sparse JSON path helpers (optional) |
