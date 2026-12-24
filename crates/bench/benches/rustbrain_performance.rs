@@ -234,7 +234,7 @@ fn bench_sync(c: &mut Criterion) {
     g.measurement_time(Duration::from_secs(10));
     g.warm_up_time(Duration::from_secs(1));
 
-    for &n in &[100usize, 200] {
+    for &n in &[100usize, 200, 1000] {
         // Warm no-op: index already current (content_hash skip path).
         {
             let ws = BenchWorkspace::create(n).expect("fixture");
