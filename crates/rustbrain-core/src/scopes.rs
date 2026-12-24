@@ -1269,7 +1269,20 @@ fn copy_markdown_tree(
 /// Prefix path-like WikiLink targets so they resolve after copy under `dest_prefix`.
 ///
 /// Bare titles / aliases are left alone. Targets that already start with `dest_prefix`
-/// or look like hubs (`readme`, …) are left alone.
+/// or look like hubs (`readme`, …) are left alone. Text outside rewritten targets is
+/// copied unchanged, including non-ASCII text.
+///
+/// # Examples
+///
+/// ```
+/// use rustbrain_core::rewrite_wikilinks_for_import;
+///
+/// let note = "Café — see [[docs/décision.md|naïve]] and [[Bare Title]]";
+/// assert_eq!(
+///     rewrite_wikilinks_for_import(note, "docs/subbrains/foreign"),
+///     "Café — see [[docs/subbrains/foreign/docs/décision|naïve]] and [[Bare Title]]"
+/// );
+/// ```
 pub fn rewrite_wikilinks_for_import(content: &str, dest_prefix: &str) -> String {
     let dest_prefix = dest_prefix.trim_matches('/');
     if dest_prefix.is_empty() {
@@ -1277,30 +1290,30 @@ pub fn rewrite_wikilinks_for_import(content: &str, dest_prefix: &str) -> String 
     }
     let mut out = String::with_capacity(content.len() + 64);
     let bytes = content.as_bytes();
+    // Everything before `copied` is already in `out`. It only ever stops next to an
+    // ASCII delimiter, so slicing `content` there cannot split a UTF-8 character.
+    let mut copied = 0;
     let mut i = 0;
     let mut in_fence = false;
     while i < bytes.len() {
         // toggle ``` fences (line start)
-        if is_line_start(bytes, i) && i + 2 < bytes.len() && &bytes[i..i + 3] == b"```" {
+        if is_line_start(bytes, i) && bytes[i..].starts_with(b"```") {
             in_fence = !in_fence;
-            out.push_str("```");
             i += 3;
             continue;
         }
-        if !in_fence && i + 1 < bytes.len() && bytes[i] == b'[' && bytes[i + 1] == b'[' {
+        if !in_fence && bytes[i..].starts_with(b"[[") {
             if let Some(end) = find_wikilink_end(bytes, i + 2) {
-                let inner = &content[i + 2..end];
-                let rewritten = rewrite_wikilink_inner(inner, dest_prefix);
-                out.push_str("[[");
-                out.push_str(&rewritten);
-                out.push_str("]]");
+                out.push_str(&content[copied..i + 2]);
+                out.push_str(&rewrite_wikilink_inner(&content[i + 2..end], dest_prefix));
+                copied = end;
                 i = end + 2;
                 continue;
             }
         }
-        out.push(bytes[i] as char);
         i += 1;
     }
+    out.push_str(&content[copied..]);
     out
 }
 
@@ -1471,6 +1484,26 @@ mod tests {
         assert_eq!(
             sanitize_scope_id("RustBrain_Core").unwrap(),
             "rustbrain-core"
+        );
+    }
+
+    #[test]
+    fn rewrite_wikilinks_preserves_non_ascii_text() {
+        let src = concat!(
+            "# Café — 設計ノート 🦀\n",
+            "é[[docs/adr/décision.md#résumé|naïve — 名前]]界 [[Überblick]]\n",
+            "```text\n[[docs/日本.md]] — inside a fence\n```\n",
+            "unclosed [[docs/é\n🦀",
+        );
+        let expected = concat!(
+            "# Café — 設計ノート 🦀\n",
+            "é[[docs/subbrains/foreign/docs/adr/décision#résumé|naïve — 名前]]界 [[Überblick]]\n",
+            "```text\n[[docs/日本.md]] — inside a fence\n```\n",
+            "unclosed [[docs/é\n🦀",
+        );
+        assert_eq!(
+            rewrite_wikilinks_for_import(src, "docs/subbrains/foreign"),
+            expected
         );
     }
 
