@@ -852,6 +852,7 @@ fn walk_rs(dir: &Path, f: &mut dyn FnMut(&Path)) -> Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "ast")]
 fn read_package_name(workspace: &Path) -> Option<String> {
     let text = std::fs::read_to_string(workspace.join("Cargo.toml")).ok()?;
     let mut in_package = false;

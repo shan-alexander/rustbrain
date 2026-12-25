@@ -304,6 +304,9 @@ impl Brain {
     ///
     /// Sets `cache_dir` to `.brain/` when the caller left it unset so discover
     /// can reuse the LinkLexicon fingerprint cache.
+    ///
+    /// Requires the `obsidian` feature (on by default).
+    #[cfg(feature = "obsidian")]
     pub fn apply_links(
         &self,
         opts: &crate::apply_links::ApplyOptions,
@@ -430,6 +433,7 @@ mod tests {
         assert_eq!(brain.database().count_fts_rows().unwrap(), 2);
     }
 
+    #[cfg(feature = "ast")]
     #[test]
     fn note_anchors_to_symbol() {
         let dir = tempdir().unwrap();
