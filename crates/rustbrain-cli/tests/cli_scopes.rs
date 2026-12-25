@@ -91,3 +91,39 @@ members = ["crates/*"]
         .assert()
         .success();
 }
+
+#[test]
+fn scopes_import_preserves_non_ascii_notes() {
+    let src = tempdir().unwrap();
+    let dst = tempdir().unwrap();
+    let note =
+        "---\nnode_type: concept\n---\n# Café — 設計 🦀\n\nVoir [[docs/décision.md|naïve]].\n";
+    fs::create_dir_all(src.path().join("docs")).unwrap();
+    fs::write(src.path().join("docs/note.md"), note).unwrap();
+
+    cargo_bin_cmd!("rustbrain")
+        .current_dir(dst.path())
+        .args(["init", "."])
+        .assert()
+        .success();
+    cargo_bin_cmd!("rustbrain")
+        .current_dir(dst.path())
+        .args(["scopes", "import", "--as", "foreign", "-w", ".", "--from"])
+        .arg(src.path())
+        .assert()
+        .success();
+
+    let copied =
+        fs::read_to_string(dst.path().join("docs/subbrains/foreign/docs/note.md")).unwrap();
+    assert_eq!(
+        copied,
+        note.replace(
+            "[[docs/décision.md|",
+            "[[docs/subbrains/foreign/docs/décision|"
+        )
+    );
+    assert_eq!(
+        fs::read_to_string(src.path().join("docs/note.md")).unwrap(),
+        note
+    );
+}
