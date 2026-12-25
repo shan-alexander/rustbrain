@@ -11,6 +11,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `scopes import` no longer garbles non-ASCII text (accents, dashes, CJK, emoji) in copied notes.
   Source notes were never modified; re-run the import with `--force` to replace damaged copies.
+- `sync` now removes notes and symbols whose file was deleted, renamed or newly ignored. Links to
+  them follow a moved note or become pending. Imported nodes are kept.
+- An unchanged `sync` no longer rewrites every node. It is much faster on large workspaces, and
+  single-brain notes no longer pick up a `scope:main` tag that made them all match "main" and
+  auto-link to each other.
+- Notes imported from a bundle with a matching hash are now searchable after `sync`.
+- `rustbrain-core` builds and passes its tests without the `obsidian` feature, and with
+  `obsidian,mmap`. `apply_links` now requires `obsidian`.
+- `links --auto` and orphan suggestions no longer link notes only because they are in the same scope.
+  Run `rustbrain links --auto` once to clear existing links of this kind.
 
 ## [0.3.23] - 2026-09-12
 

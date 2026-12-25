@@ -38,6 +38,7 @@ struct WalkLog {
     /// Workspace-relative paths that exist but could not be indexed.
     failed_paths: HashSet<String>,
     /// Canvas files, re-read after a removal so their edges can move.
+    #[cfg(feature = "obsidian")]
     canvas_paths: Vec<PathBuf>,
     /// Nodes that carried a hash but no search row before the walk.
     unsearchable: HashSet<String>,
