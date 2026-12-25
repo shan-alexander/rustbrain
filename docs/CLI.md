@@ -291,7 +291,8 @@ rustbrain links --auto --json
 
 Creates low-weight edges (`auto_filename` ~0.4, `auto_tag` ~0.25). Same basename under
 different folders (e.g. `goals/rust-fluency.md` and `concepts/rust-fluency.md`) is linked.
-Re-run rebuilds auto edges. Explicit Markdown links remain preferred for hops.
+Tags that only name a note type (`goal`, `adr`, …) and the `scope:<id>` tags that sync adds
+do not count as shared. Re-run rebuilds auto edges. Explicit Markdown links remain preferred for hops.
 
 ### `links --apply` (rewrite Markdown carefully)
 
