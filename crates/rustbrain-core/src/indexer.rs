@@ -39,6 +39,8 @@ struct WalkLog {
     failed_paths: HashSet<String>,
     /// Canvas files, re-read after a removal so their edges can move.
     canvas_paths: Vec<PathBuf>,
+    /// Nodes that carried a hash but no search row before the walk.
+    unsearchable: HashSet<String>,
 }
 
 impl WorkspaceIndexer {
@@ -92,7 +94,10 @@ impl WorkspaceIndexer {
         let mut ast_parser =
             crate::ast::CodeAstParser::new_rust().map_err(|e| BrainError::Ast(e.to_string()))?;
 
-        let mut log = WalkLog::default();
+        let mut log = WalkLog {
+            unsearchable: self.db.nodes_without_search_row()?,
+            ..WalkLog::default()
+        };
         self.walk_and_index(
             &self.workspace,
             &mut stats,
@@ -182,7 +187,7 @@ impl WorkspaceIndexer {
                 Some("md") => self.index_markdown_file(&path, &mut scratch),
                 #[cfg(feature = "ast")]
                 Some("rs") => self
-                    .index_rust_file(&path, ast_parser, &mut scratch)
+                    .index_rust_file(&path, ast_parser, &log.unsearchable, &mut scratch)
                     .map(|_| ()),
                 _ => Ok(()),
             }
@@ -215,13 +220,19 @@ impl WorkspaceIndexer {
 
     /// Index a single Markdown note (transactional, content-hash aware).
     pub fn index_markdown_file(&self, file_path: &Path, stats: &mut SyncStats) -> Result<()> {
-        self.index_markdown_node(file_path, stats).map(|_| ())
+        let unsearchable = self.db.nodes_without_search_row()?;
+        self.index_markdown_node(file_path, &unsearchable, stats)
+            .map(|_| ())
     }
 
     /// Index one note and return its node id (None when the file is not indexable).
+    ///
+    /// A note is skipped when its hash matches, unless it is in `unsearchable`:
+    /// a bundle import stores the hash without any text to search.
     fn index_markdown_node(
         &self,
         file_path: &Path,
+        unsearchable: &HashSet<String>,
         stats: &mut SyncStats,
     ) -> Result<Option<String>> {
         if !file_path.exists() || file_path.extension().and_then(|e| e.to_str()) != Some("md") {
@@ -275,9 +286,10 @@ impl WorkspaceIndexer {
             }
         }
         if let Some(existing) = self.db.get_content_hash(&node_id)? {
-            if existing == hash {
+            if existing == hash && !unsearchable.contains(&node_id) {
                 // Keep scope aligned when multi-brain roots change without content edits.
-                let _ = self.db.set_node_scope(&node_id, &scope);
+                self.db
+                    .align_node_scope(&node_id, &scope, self.scopes.is_multi())?;
                 stats.nodes_skipped_unchanged += 1;
                 return Ok(Some(node_id));
             }
@@ -638,7 +650,7 @@ impl WorkspaceIndexer {
                 let ext = path.extension().and_then(|e| e.to_str());
                 let result = match ext {
                     Some("md") => self
-                        .index_markdown_node(&path, stats)
+                        .index_markdown_node(&path, &log.unsearchable, stats)
                         .map(|id| log.live_ids.extend(id)),
                     #[cfg(feature = "obsidian")]
                     Some("canvas") => self
@@ -646,7 +658,7 @@ impl WorkspaceIndexer {
                         .map(|()| log.canvas_paths.push(path.clone())),
                     #[cfg(feature = "ast")]
                     Some("rs") => self
-                        .index_rust_file(&path, ast_parser, stats)
+                        .index_rust_file(&path, ast_parser, &log.unsearchable, stats)
                         .map(|ids| log.live_ids.extend(ids)),
                     _ => Ok(()),
                 };
@@ -666,6 +678,7 @@ impl WorkspaceIndexer {
         &self,
         path: &Path,
         ast_parser: &mut crate::ast::CodeAstParser,
+        unsearchable: &HashSet<String>,
         stats: &mut SyncStats,
     ) -> Result<Vec<String>> {
         let rel = rel_path_from_workspace(&self.workspace, path);
@@ -702,12 +715,13 @@ impl WorkspaceIndexer {
             let unchanged = self
                 .db
                 .get_content_hash(&node_id)?
-                .map(|existing| existing == chash)
-                .unwrap_or(false);
+                .is_some_and(|existing| existing == chash)
+                && !unsearchable.contains(&node_id);
 
             let scope = self.owner_scope(&anchor.file_path);
             if unchanged {
-                let _ = self.db.set_node_scope(&node_id, &scope);
+                self.db
+                    .align_node_scope(&node_id, &scope, self.scopes.is_multi())?;
             }
             if !unchanged {
                 let now = Utc::now().timestamp();
@@ -743,8 +757,16 @@ impl WorkspaceIndexer {
                     anchor.crate_name,
                     anchor.doc_comment.as_deref().unwrap_or("")
                 );
+                let (tags, fts_tags) = if self.scopes.is_multi() {
+                    let token = format!("scope:{scope}");
+                    let fts_tags = format!("symbol {token}");
+                    (vec![token], fts_tags)
+                } else {
+                    (Vec::new(), "symbol".to_string())
+                };
+                self.db.replace_node_tags(&node_id, &tags)?;
                 self.db
-                    .index_fts(&node_id, &anchor.symbol_name, &fts_body, "symbol")?;
+                    .index_fts(&node_id, &anchor.symbol_name, &fts_body, &fts_tags)?;
 
                 stats.nodes_upserted += 1;
             } else {
@@ -1497,5 +1519,126 @@ impl StorageEngine {
         titles.sort();
         assert_eq!(titles, ["kept", "stays"]);
         assert_eq!(ix.database().count_symbol_anchors().unwrap(), 2);
+    }
+
+    /// Every row a sync may rewrite, in a stable order.
+    #[cfg(feature = "ast")]
+    fn index_rows(db: &Database) -> Vec<String> {
+        let mut rows = Vec::new();
+        for sql in [
+            "SELECT id || '|' || scope || '|' || updated_at FROM nodes ORDER BY 1",
+            "SELECT node_id || '|' || tag FROM node_tags ORDER BY 1",
+            "SELECT rowid || '|' || node_id || '|' || content || '|' || tags FROM node_fts ORDER BY 1",
+        ] {
+            let mut stmt = db.conn.prepare(sql).unwrap();
+            let found = stmt.query_map([], |row| row.get::<_, String>(0)).unwrap();
+            rows.extend(found.map(|r| r.unwrap()));
+        }
+        rows
+    }
+
+    #[cfg(feature = "ast")]
+    fn two_scopes(root: &Path) {
+        crate::scopes::enable_multi(root, false).unwrap();
+        crate::scopes::add_scope(
+            root,
+            "alpha",
+            &["alpha".to_string()],
+            &[],
+            crate::scopes::ScopeSource::Manual,
+        )
+        .unwrap();
+    }
+
+    #[cfg(feature = "ast")]
+    #[test]
+    fn unchanged_sync_rewrites_nothing() {
+        for multi in [false, true] {
+            let dir = tempdir().unwrap();
+            write(dir.path(), "docs/raft.md", "# Raft\nConsensus.\n");
+            write(dir.path(), "alpha/docs/log.md", "# Log\nCompaction.\n");
+            write(dir.path(), "alpha/src/lib.rs", "pub fn compact() {}\n");
+            if multi {
+                two_scopes(dir.path());
+            }
+            let ix = indexer_at(dir.path());
+            ix.index_workspace().unwrap();
+            let before = index_rows(ix.database());
+            assert_eq!(before.iter().any(|r| r.contains("scope:alpha")), multi);
+
+            let stats = ix.index_workspace().unwrap();
+            assert_eq!(stats.nodes_upserted, 0);
+            assert_eq!(stats.nodes_skipped_unchanged, 3);
+            assert_eq!(index_rows(ix.database()), before, "multi={multi}");
+        }
+    }
+
+    #[test]
+    fn resync_does_not_make_unrelated_notes_share_a_tag() {
+        let dir = tempdir().unwrap();
+        write(dir.path(), "docs/raft.md", "# Raft\nConsensus.\n");
+        write(dir.path(), "docs/soup.md", "# Soup\nCarrots.\n");
+        let ix = indexer_at(dir.path());
+        ix.index_workspace().unwrap();
+        // What earlier versions left behind on every unchanged note.
+        for id in ["docs/raft", "docs/soup"] {
+            ix.database().set_node_scope(id, "main").unwrap();
+        }
+        ix.index_workspace().unwrap();
+
+        let db = ix.database();
+        assert!(db.get_tags_for("docs/raft").unwrap().is_empty());
+        assert!(db.search_fts("main").unwrap().is_empty());
+        assert_eq!(db.search_fts("carrots").unwrap().len(), 1);
+    }
+
+    #[cfg(feature = "ast")]
+    #[test]
+    fn unchanged_nodes_follow_a_new_scope() {
+        let dir = tempdir().unwrap();
+        write(
+            dir.path(),
+            "alpha/docs/log.md",
+            "---\ntags: [wal]\n---\n# Log\nCompaction.\n",
+        );
+        write(dir.path(), "alpha/src/lib.rs", "pub fn compact() {}\n");
+        indexer_at(dir.path()).index_workspace().unwrap();
+        two_scopes(dir.path());
+
+        let ix = indexer_at(dir.path());
+        let stats = ix.index_workspace().unwrap();
+        assert_eq!(stats.nodes_skipped_unchanged, 2);
+        let db = ix.database();
+        assert_eq!(db.search_fts("alpha").unwrap().len(), 2);
+        assert_eq!(db.search_fts("wal").unwrap().len(), 1);
+        for node in db.get_all_nodes().unwrap() {
+            assert_eq!(node.scope, "alpha", "{}", node.id);
+            assert!(db
+                .get_tags_for(&node.id)
+                .unwrap()
+                .contains(&"scope:alpha".to_string()));
+        }
+        // Symbols keep the word that marks them as symbols.
+        assert_eq!(db.search_fts("symbol").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn note_imported_with_a_matching_hash_becomes_searchable() {
+        let from = tempdir().unwrap();
+        let to = tempdir().unwrap();
+        for dir in [&from, &to] {
+            write(dir.path(), "docs/raft.md", "# Raft\nQuorum votes.\n");
+        }
+        let source = indexer_at(from.path());
+        source.index_workspace().unwrap();
+        let bundle = from.path().join("shared.brainbundle");
+        crate::exporter::BrainExporter::export_bundle(source.database(), &bundle, false).unwrap();
+
+        let ix = indexer_at(to.path());
+        crate::exporter::BrainImporter::import_bundle(ix.database(), &bundle).unwrap();
+        ix.index_workspace().unwrap();
+        assert_eq!(ix.database().search_fts("quorum").unwrap().len(), 1);
+        let again = ix.index_workspace().unwrap();
+        assert_eq!(again.nodes_skipped_unchanged, 1);
     }
 }

@@ -121,6 +121,32 @@ impl Database {
 
     /// Update scope column and densify `scope:…` into FTS tags (content body unchanged).
     pub fn set_node_scope(&self, node_id: &str, scope: &str) -> Result<()> {
+        self.write_node_scope(node_id, scope, true)
+    }
+
+    /// Bring an unchanged node to the scope state indexing it would write.
+    ///
+    /// The `scope:…` tag belongs to multi-brain workspaces only (`tagged`). A node
+    /// already in that state is not written: rewriting one search row scans the
+    /// whole FTS table, because `node_id` is not indexed there.
+    pub(crate) fn align_node_scope(&self, node_id: &str, scope: &str, tagged: bool) -> Result<()> {
+        let aligned: Option<bool> = self
+            .conn
+            .prepare_cached(
+                "SELECT n.scope = ?2 AND ?3 = EXISTS(
+                     SELECT 1 FROM node_tags t WHERE t.node_id = n.id AND t.tag = 'scope:' || ?2
+                 )
+                 FROM nodes n WHERE n.id = ?1",
+            )?
+            .query_row(params![node_id, scope, tagged], |row| row.get(0))
+            .optional()?;
+        if aligned == Some(false) {
+            self.write_node_scope(node_id, scope, tagged)?;
+        }
+        Ok(())
+    }
+
+    fn write_node_scope(&self, node_id: &str, scope: &str, tagged: bool) -> Result<()> {
         let scope = if scope.trim().is_empty() {
             crate::scopes::MAIN_SCOPE
         } else {
@@ -131,19 +157,27 @@ impl Database {
             params![scope, node_id],
         )?;
         // Refresh FTS tags densify without full reindex of body.
-        let title: Option<String> = self
+        let node: Option<(String, String)> = self
             .conn
-            .query_row("SELECT title FROM nodes WHERE id = ?1", [node_id], |row| {
-                row.get(0)
-            })
+            .query_row(
+                "SELECT title, node_type FROM nodes WHERE id = ?1",
+                [node_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
             .optional()?;
         let content = self.get_fts_content(node_id)?.unwrap_or_default();
         let mut tags = self.get_tags_for_node(node_id)?;
         tags.retain(|t| !t.starts_with("scope:"));
-        tags.push(format!("scope:{scope}"));
-        let tags_str = tags.join(" ");
-        if let Some(title) = title {
-            self.index_fts(node_id, &title, &content, &tags_str)?;
+        if tagged {
+            tags.push(format!("scope:{scope}"));
+        }
+        if let Some((title, node_type)) = node {
+            let mut fts_tags = tags.join(" ");
+            // The indexer marks symbols with this word in the search row only.
+            if node_type == NodeType::Symbol.as_str() {
+                fts_tags = format!("symbol {fts_tags}").trim_end().to_string();
+            }
+            self.index_fts(node_id, &title, &content, &fts_tags)?;
         }
         // Also replace node_tags so tag queries see scope densify
         self.replace_node_tags(node_id, &tags)?;
@@ -521,6 +555,16 @@ impl Database {
              WHERE file_path IS NOT NULL AND content_hash IS NOT NULL",
         )?;
         let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Ids of nodes that carry a content hash but have no search row (bundle imports).
+    pub(crate) fn nodes_without_search_row(&self) -> Result<HashSet<String>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id FROM nodes
+             WHERE content_hash IS NOT NULL AND id NOT IN (SELECT node_id FROM node_fts)",
+        )?;
+        let rows = stmt.query_map([], |row| row.get(0))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
