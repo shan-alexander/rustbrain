@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The first `sync` of a workspace is faster, more so the more notes it has. New nodes no longer
+  search the whole index for an old row to replace.
+
 ### Fixed
 
 - `scopes import` no longer garbles non-ASCII text (accents, dashes, CJK, emoji) in copied notes.

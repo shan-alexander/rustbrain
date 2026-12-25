@@ -91,7 +91,7 @@ CREATE VIRTUAL TABLE node_fts USING fts5(
 );
 ```
 
-**Idempotency:** indexers must `DELETE FROM node_fts WHERE node_id = ?` before insert.
+**Idempotency:** indexers must `DELETE FROM node_fts WHERE node_id = ?` before insert. The delete reads the whole table, so skip it only for a node that is new and has no search row.
 
 ## Migrations
 

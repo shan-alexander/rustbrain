@@ -40,8 +40,26 @@ struct WalkLog {
     /// Canvas files, re-read after a removal so their edges can move.
     #[cfg(feature = "obsidian")]
     canvas_paths: Vec<PathBuf>,
-    /// Nodes that carried a hash but no search row before the walk.
+    /// Where nodes and search rows did not match before the walk.
+    gaps: SearchGaps,
+}
+
+/// Nodes and search rows that exist without the other. Both are normally empty.
+#[derive(Default)]
+struct SearchGaps {
+    /// Nodes that carry a content hash but have no search row.
     unsearchable: HashSet<String>,
+    /// Search rows whose node does not exist.
+    orphaned: HashSet<String>,
+}
+
+impl SearchGaps {
+    fn read(db: &Database) -> Result<Self> {
+        Ok(Self {
+            unsearchable: db.nodes_without_search_row()?,
+            orphaned: db.search_rows_without_node()?,
+        })
+    }
 }
 
 impl WorkspaceIndexer {
@@ -96,7 +114,7 @@ impl WorkspaceIndexer {
             crate::ast::CodeAstParser::new_rust().map_err(|e| BrainError::Ast(e.to_string()))?;
 
         let mut log = WalkLog {
-            unsearchable: self.db.nodes_without_search_row()?,
+            gaps: SearchGaps::read(&self.db)?,
             ..WalkLog::default()
         };
         self.walk_and_index(
@@ -188,7 +206,7 @@ impl WorkspaceIndexer {
                 Some("md") => self.index_markdown_file(&path, &mut scratch),
                 #[cfg(feature = "ast")]
                 Some("rs") => self
-                    .index_rust_file(&path, ast_parser, &log.unsearchable, &mut scratch)
+                    .index_rust_file(&path, ast_parser, &log.gaps, &mut scratch)
                     .map(|_| ()),
                 _ => Ok(()),
             }
@@ -221,19 +239,19 @@ impl WorkspaceIndexer {
 
     /// Index a single Markdown note (transactional, content-hash aware).
     pub fn index_markdown_file(&self, file_path: &Path, stats: &mut SyncStats) -> Result<()> {
-        let unsearchable = self.db.nodes_without_search_row()?;
-        self.index_markdown_node(file_path, &unsearchable, stats)
+        let gaps = SearchGaps::read(&self.db)?;
+        self.index_markdown_node(file_path, &gaps, stats)
             .map(|_| ())
     }
 
     /// Index one note and return its node id (None when the file is not indexable).
     ///
-    /// A note is skipped when its hash matches, unless it is in `unsearchable`:
+    /// A note is skipped when its hash matches, unless it is unsearchable:
     /// a bundle import stores the hash without any text to search.
     fn index_markdown_node(
         &self,
         file_path: &Path,
-        unsearchable: &HashSet<String>,
+        gaps: &SearchGaps,
         stats: &mut SyncStats,
     ) -> Result<Option<String>> {
         if !file_path.exists() || file_path.extension().and_then(|e| e.to_str()) != Some("md") {
@@ -288,7 +306,7 @@ impl WorkspaceIndexer {
             }
         }
         if let Some(existing) = self.db.get_content_hash(&node_id)? {
-            if existing == hash && !unsearchable.contains(&node_id) {
+            if existing == hash && !gaps.unsearchable.contains(&node_id) {
                 // Keep scope aligned when multi-brain roots change without content edits.
                 self.db
                     .align_node_scope(&node_id, &scope, self.scopes.is_multi())?;
@@ -509,12 +527,13 @@ impl WorkspaceIndexer {
         }
 
         self.db.with_transaction(|conn| {
-            self.db.insert_node_on(conn, &node)?;
+            let is_new = self.db.insert_node_on(conn, &node)?;
             self.db.replace_node_tags_on(conn, &node_id, &tags)?;
             self.db
                 .replace_node_aliases_on(conn, &node_id, &extra_aliases)?;
+            let may_exist = !is_new || gaps.orphaned.contains(&node_id);
             self.db
-                .index_fts_on(conn, &node_id, &title, &fts_body, &tags_str)?;
+                .index_fts_on(conn, &node_id, &title, &fts_body, &tags_str, may_exist)?;
 
             // Clear prior outbound edges + pending for this source (idempotent).
             self.db.clear_edges_from_on(conn, &node_id, "relates_to")?;
@@ -649,7 +668,7 @@ impl WorkspaceIndexer {
                 let ext = path.extension().and_then(|e| e.to_str());
                 let result = match ext {
                     Some("md") => self
-                        .index_markdown_node(&path, &log.unsearchable, stats)
+                        .index_markdown_node(&path, &log.gaps, stats)
                         .map(|id| log.live_ids.extend(id)),
                     #[cfg(feature = "obsidian")]
                     Some("canvas") => self
@@ -657,7 +676,7 @@ impl WorkspaceIndexer {
                         .map(|()| log.canvas_paths.push(path.clone())),
                     #[cfg(feature = "ast")]
                     Some("rs") => self
-                        .index_rust_file(&path, ast_parser, &log.unsearchable, stats)
+                        .index_rust_file(&path, ast_parser, &log.gaps, stats)
                         .map(|ids| log.live_ids.extend(ids)),
                     _ => Ok(()),
                 };
@@ -677,7 +696,7 @@ impl WorkspaceIndexer {
         &self,
         path: &Path,
         ast_parser: &mut crate::ast::CodeAstParser,
-        unsearchable: &HashSet<String>,
+        gaps: &SearchGaps,
         stats: &mut SyncStats,
     ) -> Result<Vec<String>> {
         let rel = rel_path_from_workspace(&self.workspace, path);
@@ -715,7 +734,7 @@ impl WorkspaceIndexer {
                 .db
                 .get_content_hash(&node_id)?
                 .is_some_and(|existing| existing == chash)
-                && !unsearchable.contains(&node_id);
+                && !gaps.unsearchable.contains(&node_id);
 
             let scope = self.owner_scope(&anchor.file_path);
             if unchanged {
@@ -736,7 +755,6 @@ impl WorkspaceIndexer {
                     created_at: now,
                     updated_at: now,
                 };
-                self.db.insert_node(&node)?;
 
                 // Aliases for resolution: bare name, Type::method, full path.
                 let mut aliases = vec![anchor.symbol_name.clone()];
@@ -747,7 +765,6 @@ impl WorkspaceIndexer {
                     "{}::{}::{}",
                     anchor.crate_name, anchor.module_path, anchor.symbol_name
                 ));
-                self.db.replace_node_aliases(&node_id, &aliases)?;
 
                 let fts_body = format!(
                     "{} {} {} {}",
@@ -763,9 +780,21 @@ impl WorkspaceIndexer {
                 } else {
                     (Vec::new(), "symbol".to_string())
                 };
-                self.db.replace_node_tags(&node_id, &tags)?;
-                self.db
-                    .index_fts(&node_id, &anchor.symbol_name, &fts_body, &fts_tags)?;
+
+                self.db.with_transaction(|conn| {
+                    let is_new = self.db.insert_node_on(conn, &node)?;
+                    self.db.replace_node_aliases_on(conn, &node_id, &aliases)?;
+                    self.db.replace_node_tags_on(conn, &node_id, &tags)?;
+                    let may_exist = !is_new || gaps.orphaned.contains(&node_id);
+                    self.db.index_fts_on(
+                        conn,
+                        &node_id,
+                        &node.title,
+                        &fts_body,
+                        &fts_tags,
+                        may_exist,
+                    )
+                })?;
 
                 stats.nodes_upserted += 1;
             } else {
@@ -1598,6 +1627,39 @@ impl StorageEngine {
             assert_eq!(stats.nodes_skipped_unchanged, 3);
             assert_eq!(index_rows(ix.database()), before, "multi={multi}");
         }
+    }
+
+    #[test]
+    fn a_new_node_replaces_a_search_row_that_had_no_node() {
+        let dir = tempdir().unwrap();
+        write(dir.path(), "docs/raft.md", "# Raft\nConsensus.\n");
+        let ix = indexer_at(dir.path());
+        ix.database()
+            .index_fts("docs/raft", "Raft", "leftover", "")
+            .unwrap();
+        ix.index_workspace().unwrap();
+        assert_eq!(ix.database().count_fts_rows().unwrap(), 1);
+        assert!(ix.database().search_fts("leftover").unwrap().is_empty());
+        assert_eq!(ix.database().search_fts("consensus").unwrap().len(), 1);
+    }
+
+    #[cfg(feature = "ast")]
+    #[test]
+    fn nodes_that_share_an_id_keep_one_search_row() {
+        let dir = tempdir().unwrap();
+        write(
+            dir.path(),
+            "src/lib.rs",
+            "#[cfg(unix)]\npub fn open() {}\n#[cfg(windows)]\npub fn open() {}\n",
+        );
+        // Both names map to the README hub.
+        write(dir.path(), "README.md", "# Upper\nCarrots.\n");
+        write(dir.path(), "Readme.md", "# Mixed\nCarrots.\n");
+        let ix = indexer_at(dir.path());
+        ix.index_workspace().unwrap();
+        let db = ix.database();
+        assert_eq!(db.count_fts_rows().unwrap(), 2);
+        assert_eq!(db.get_all_nodes().unwrap().len(), 2);
     }
 
     #[test]
