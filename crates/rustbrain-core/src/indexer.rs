@@ -1226,6 +1226,42 @@ impl StorageEngine {
                 || e.target_id.contains("docs/adr/use-sqlite")));
     }
 
+    /// An empty `tags:` or a single alias must not cost a note its type, status or aliases.
+    #[cfg(feature = "obsidian")]
+    #[test]
+    fn obsidian_property_shapes_keep_note_metadata() {
+        let dir = tempdir().unwrap();
+        let docs = dir.path().join("docs");
+        std::fs::create_dir_all(&docs).unwrap();
+        std::fs::write(
+            docs.join("store.md"),
+            "---\ntags:\naliases: Storage Decision\nnode_type: adr\n---\n# Use SQLite\n\nLocal.\n",
+        )
+        .unwrap();
+        std::fs::write(
+            docs.join("other.md"),
+            "# Other\n\nSee [[Storage Decision]].\n",
+        )
+        .unwrap();
+
+        let brain = dir.path().join(".brain");
+        std::fs::create_dir_all(&brain).unwrap();
+        let db = Database::open(brain.join("db.sqlite")).unwrap();
+        let indexer = WorkspaceIndexer::new(db, dir.path());
+        indexer.index_workspace().unwrap();
+
+        let node = indexer.database().get_node("docs/store").unwrap().unwrap();
+        assert_eq!(node.node_type, NodeType::Adr);
+        assert_eq!(node.summary.as_deref(), Some("Use SQLite"));
+        let edges = indexer.database().get_all_edges().unwrap();
+        assert!(
+            edges
+                .iter()
+                .any(|e| e.source_id == "docs/other" && e.target_id == "docs/store"),
+            "alias link not resolved: {edges:?}"
+        );
+    }
+
     /// Without `obsidian`, notes are still indexed and searchable as plain Markdown;
     /// frontmatter types and WikiLinks are not interpreted.
     #[cfg(not(feature = "obsidian"))]
