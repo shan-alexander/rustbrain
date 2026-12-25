@@ -6,8 +6,9 @@
 //! 1. Upserts Markdown nodes transactionally (FTS + tags + aliases + edges)
 //! 2. Indexes Obsidian Canvas relationships when the `obsidian` feature is on
 //! 3. Extracts Rust symbols when the `ast` feature is on
-//! 4. Resolves pending WikiLink / `symbol:` targets
-//! 5. Compiles `.brain/graph.mmap` when the `mmap` feature is on
+//! 4. Removes nodes whose source file or symbol no longer exists
+//! 5. Resolves pending WikiLink / `symbol:` targets
+//! 6. Compiles `.brain/graph.mmap` when the `mmap` feature is on
 
 use crate::error::{BrainError, Result};
 use crate::id::{
@@ -17,6 +18,7 @@ use crate::ignore::IgnoreSet;
 use crate::storage::Database;
 use crate::types::{Edge, Node, NodeType, SyncStats};
 use chrono::Utc;
+use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
 /// Indexes a workspace directory into a [`Database`].
@@ -26,6 +28,17 @@ pub struct WorkspaceIndexer {
     ignore: IgnoreSet,
     /// Scope assignment (MainBrain / SubBrain).
     scopes: crate::scopes::WorkspaceManifest,
+}
+
+/// What one full walk found on disk, used to detect nodes left behind.
+#[derive(Default)]
+struct WalkLog {
+    /// Ids of every node backed by a file or symbol seen this run.
+    live_ids: HashSet<String>,
+    /// Workspace-relative paths that exist but could not be indexed.
+    failed_paths: HashSet<String>,
+    /// Canvas files, re-read after a removal so their edges can move.
+    canvas_paths: Vec<PathBuf>,
 }
 
 impl WorkspaceIndexer {
@@ -66,6 +79,12 @@ impl WorkspaceIndexer {
     }
 
     /// Index all supported files under the workspace and bake the mmap cache.
+    ///
+    /// Nodes indexed by an earlier run are removed when their file was deleted,
+    /// renamed or newly ignored, or when their Rust symbol is gone. Links that
+    /// pointed at them are resolved again and become pending if nothing matches.
+    /// Nodes that came from a bundle import are kept, as are nodes of files that
+    /// exist but failed to index.
     pub fn index_workspace(&self) -> Result<SyncStats> {
         let mut stats = SyncStats::default();
 
@@ -73,8 +92,17 @@ impl WorkspaceIndexer {
         let mut ast_parser =
             crate::ast::CodeAstParser::new_rust().map_err(|e| BrainError::Ast(e.to_string()))?;
 
+        let mut log = WalkLog::default();
         self.walk_and_index(
             &self.workspace,
+            &mut stats,
+            &mut log,
+            #[cfg(feature = "ast")]
+            &mut ast_parser,
+        )?;
+
+        self.prune_missing(
+            &log,
             &mut stats,
             #[cfg(feature = "ast")]
             &mut ast_parser,
@@ -103,6 +131,71 @@ impl WorkspaceIndexer {
         Ok(stats)
     }
 
+    /// Remove nodes the walk no longer found, then relink whatever pointed at them.
+    fn prune_missing(
+        &self,
+        log: &WalkLog,
+        stats: &mut SyncStats,
+        #[cfg(feature = "ast")] ast_parser: &mut crate::ast::CodeAstParser,
+    ) -> Result<()> {
+        // A missing root means nothing was walked, not that every note is gone.
+        if !self.workspace.is_dir() {
+            return Ok(());
+        }
+        let missing: Vec<String> = self
+            .db
+            .list_file_backed_nodes()?
+            .into_iter()
+            .filter(|(id, path)| {
+                is_walked_kind(path)
+                    && !log.live_ids.contains(id)
+                    && !log.failed_paths.contains(path)
+            })
+            .map(|(id, _)| id)
+            .collect();
+        if missing.is_empty() {
+            return Ok(());
+        }
+
+        let pruned = self.db.prune_indexed_nodes(&missing)?;
+        if pruned.removed == 0 {
+            return Ok(());
+        }
+        eprintln!(
+            "rustbrain: removed {} node(s) whose source is gone",
+            pruned.removed
+        );
+
+        // The deleted edges did not keep the author's link text, so read it again
+        // from the files that held the links. These passes are not new work for
+        // the caller's stats; pending counts are refreshed by the resolve phase.
+        let mut scratch = SyncStats::default();
+        let sources: BTreeSet<&String> = pruned
+            .link_sources
+            .iter()
+            .filter(|(id, _)| log.live_ids.contains(id))
+            .map(|(_, path)| path)
+            .collect();
+        for rel in sources {
+            let path = self.workspace.join(rel);
+            match path.extension().and_then(|e| e.to_str()) {
+                Some("md") => self.index_markdown_file(&path, &mut scratch),
+                #[cfg(feature = "ast")]
+                Some("rs") => self
+                    .index_rust_file(&path, ast_parser, &mut scratch)
+                    .map(|_| ()),
+                _ => Ok(()),
+            }
+            .unwrap_or_else(|e| report_skip(&path, &e, stats));
+        }
+        #[cfg(feature = "obsidian")]
+        for path in &log.canvas_paths {
+            self.index_canvas_file(path, &mut scratch)
+                .unwrap_or_else(|e| report_skip(path, &e, stats));
+        }
+        Ok(())
+    }
+
     /// Bake current database into zero-copy CSR mmap (atomic replace).
     pub fn compile_mmap(&self, output_path: &Path) -> Result<()> {
         #[cfg(feature = "mmap")]
@@ -122,8 +215,17 @@ impl WorkspaceIndexer {
 
     /// Index a single Markdown note (transactional, content-hash aware).
     pub fn index_markdown_file(&self, file_path: &Path, stats: &mut SyncStats) -> Result<()> {
+        self.index_markdown_node(file_path, stats).map(|_| ())
+    }
+
+    /// Index one note and return its node id (None when the file is not indexable).
+    fn index_markdown_node(
+        &self,
+        file_path: &Path,
+        stats: &mut SyncStats,
+    ) -> Result<Option<String>> {
         if !file_path.exists() || file_path.extension().and_then(|e| e.to_str()) != Some("md") {
-            return Ok(());
+            return Ok(None);
         }
 
         let raw_bytes = std::fs::read(file_path)?;
@@ -133,7 +235,7 @@ impl WorkspaceIndexer {
         let rel = rel_path_from_workspace(&self.workspace, file_path);
         let rel_str = rel.to_string_lossy().replace('\\', "/");
         if self.ignore.is_ignored(&rel_str, false) {
-            return Ok(());
+            return Ok(None);
         }
 
         let hub = crate::hubs::detect_project_hub(&rel);
@@ -177,7 +279,7 @@ impl WorkspaceIndexer {
                 // Keep scope aligned when multi-brain roots change without content edits.
                 let _ = self.db.set_node_scope(&node_id, &scope);
                 stats.nodes_skipped_unchanged += 1;
-                return Ok(());
+                return Ok(Some(node_id));
             }
         }
 
@@ -437,7 +539,7 @@ impl WorkspaceIndexer {
 
         stats.markdown_files += 1;
         stats.nodes_upserted += 1;
-        Ok(())
+        Ok(Some(node_id))
     }
 
     /// Index an Obsidian Canvas (`.canvas`) file into graph edges.
@@ -497,6 +599,7 @@ impl WorkspaceIndexer {
         &self,
         dir: &Path,
         stats: &mut SyncStats,
+        log: &mut WalkLog,
         #[cfg(feature = "ast")] ast_parser: &mut crate::ast::CodeAstParser,
     ) -> Result<()> {
         if !dir.exists() {
@@ -522,6 +625,7 @@ impl WorkspaceIndexer {
                 self.walk_and_index(
                     &path,
                     stats,
+                    log,
                     #[cfg(feature = "ast")]
                     ast_parser,
                 )?;
@@ -533,34 +637,41 @@ impl WorkspaceIndexer {
                 }
                 let ext = path.extension().and_then(|e| e.to_str());
                 let result = match ext {
-                    Some("md") => self.index_markdown_file(&path, stats),
+                    Some("md") => self
+                        .index_markdown_node(&path, stats)
+                        .map(|id| log.live_ids.extend(id)),
                     #[cfg(feature = "obsidian")]
-                    Some("canvas") => self.index_canvas_file(&path, stats),
+                    Some("canvas") => self
+                        .index_canvas_file(&path, stats)
+                        .map(|()| log.canvas_paths.push(path.clone())),
                     #[cfg(feature = "ast")]
-                    Some("rs") => self.index_rust_file(&path, ast_parser, stats),
+                    Some("rs") => self
+                        .index_rust_file(&path, ast_parser, stats)
+                        .map(|ids| log.live_ids.extend(ids)),
                     _ => Ok(()),
                 };
                 if let Err(e) = result {
                     // Never abort a full-workspace sync for one bad file.
-                    stats.file_errors += 1;
-                    eprintln!("rustbrain: skip {} ({e})", path.display());
+                    report_skip(&path, &e, stats);
+                    log.failed_paths.insert(rel_str);
                 }
             }
         }
         Ok(())
     }
 
+    /// Index one Rust file and return the ids of its symbol nodes.
     #[cfg(feature = "ast")]
     fn index_rust_file(
         &self,
         path: &Path,
         ast_parser: &mut crate::ast::CodeAstParser,
         stats: &mut SyncStats,
-    ) -> Result<()> {
+    ) -> Result<Vec<String>> {
         let rel = rel_path_from_workspace(&self.workspace, path);
         let rel_str = rel.to_string_lossy().replace('\\', "/");
         if self.ignore.is_ignored(&rel_str, false) {
-            return Ok(());
+            return Ok(Vec::new());
         }
         let crate_name = infer_crate_name(&self.workspace, path);
         let source = std::fs::read_to_string(path)?;
@@ -568,6 +679,7 @@ impl WorkspaceIndexer {
             .parse_symbols(&crate_name, &rel_str, &source)
             .map_err(|e| BrainError::Ast(e.to_string()))?;
 
+        let mut ids = Vec::with_capacity(anchors.len());
         for anchor in &anchors {
             self.db.insert_symbol_anchor(anchor)?;
 
@@ -643,9 +755,10 @@ impl WorkspaceIndexer {
             self.link_symbol_doc_wikis(&node_id, anchor.doc_comment.as_deref(), stats)?;
 
             stats.symbol_anchors += 1;
+            ids.push(node_id);
         }
         stats.rust_files += 1;
-        Ok(())
+        Ok(ids)
     }
 
     /// Parse `[[WikiLinks]]` in rustdoc (`///` / `//!` / `/**`) and edge symbol → note.
@@ -739,6 +852,20 @@ fn strip_rustdoc_prefixes(doc: &str) -> String {
         out.push('\n');
     }
     out
+}
+
+/// Count and print a file that could not be indexed; the sync carries on.
+fn report_skip(path: &Path, err: &BrainError, stats: &mut SyncStats) {
+    stats.file_errors += 1;
+    eprintln!("rustbrain: skip {} ({err})", path.display());
+}
+
+/// True when this build indexes the file type, so a node missing from the walk is stale.
+///
+/// Without the `ast` feature `.rs` files are never visited and their nodes must stay.
+fn is_walked_kind(rel_path: &str) -> bool {
+    let ext = Path::new(rel_path).extension().and_then(|e| e.to_str());
+    ext == Some("md") || (cfg!(feature = "ast") && ext == Some("rs"))
 }
 
 fn rustbrainignore_requests_gitignore(workspace: &Path) -> bool {
@@ -1195,5 +1322,180 @@ impl StorageEngine {
             "hits={:?}",
             hits.iter().map(|h| &h.node.id).collect::<Vec<_>>()
         );
+    }
+
+    fn write(root: &Path, rel: &str, text: &str) {
+        let path = root.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    fn indexer_at(root: &Path) -> WorkspaceIndexer {
+        let brain = root.join(".brain");
+        std::fs::create_dir_all(&brain).unwrap();
+        WorkspaceIndexer::new(Database::open(brain.join("db.sqlite")).unwrap(), root)
+    }
+
+    #[test]
+    fn deleted_note_is_removed_from_every_table() {
+        let dir = tempdir().unwrap();
+        write(
+            dir.path(),
+            "docs/raft.md",
+            "---\ntags: [quorum]\n---\n# Raft\nElection text.\n",
+        );
+        write(dir.path(), "docs/other.md", "# Other\nUnrelated.\n");
+        let ix = indexer_at(dir.path());
+        ix.index_workspace().unwrap();
+        assert_eq!(ix.database().search_fts("election").unwrap().len(), 1);
+
+        std::fs::remove_file(dir.path().join("docs/raft.md")).unwrap();
+        ix.index_workspace().unwrap();
+
+        let db = ix.database();
+        assert!(db.get_node("docs/raft").unwrap().is_none());
+        assert!(db.search_fts("election").unwrap().is_empty());
+        assert_eq!(db.count_nodes().unwrap(), 1);
+        assert_eq!(db.count_fts_rows().unwrap(), 1);
+        assert!(db.get_tags_for("docs/raft").unwrap().is_empty());
+        assert!(db.get_node("docs/other").unwrap().is_some());
+    }
+
+    #[cfg(feature = "obsidian")]
+    #[test]
+    fn link_to_deleted_note_becomes_pending_and_recovers() {
+        let dir = tempdir().unwrap();
+        write(
+            dir.path(),
+            "docs/a.md",
+            "# A\nSee [[target-note|the target]].\n",
+        );
+        write(dir.path(), "docs/target-note.md", "# Target\nBody.\n");
+        let ix = indexer_at(dir.path());
+        assert_eq!(ix.index_workspace().unwrap().edges_pending, 0);
+        assert_eq!(ix.database().count_edges().unwrap(), 1);
+
+        std::fs::remove_file(dir.path().join("docs/target-note.md")).unwrap();
+        let stats = ix.index_workspace().unwrap();
+        assert_eq!(stats.edges_pending, 1);
+        assert_eq!(ix.database().count_edges().unwrap(), 0);
+
+        write(dir.path(), "docs/target-note.md", "# Target\nBack.\n");
+        let stats = ix.index_workspace().unwrap();
+        assert_eq!(stats.edges_pending, 0);
+        assert_eq!(ix.database().count_edges().unwrap(), 1);
+    }
+
+    #[cfg(feature = "obsidian")]
+    #[test]
+    fn links_follow_a_moved_note() {
+        let dir = tempdir().unwrap();
+        write(dir.path(), "docs/a.md", "# A\nSee [[raft]].\n");
+        write(dir.path(), "docs/raft.md", "# Raft\nBody.\n");
+        write(
+            dir.path(),
+            "map.canvas",
+            r#"{"nodes":[{"id":"1","type":"file","file":"raft","x":0,"y":0,"width":1,"height":1},{"id":"2","type":"file","file":"docs/a","x":0,"y":0,"width":1,"height":1}],"edges":[{"id":"e","fromNode":"1","toNode":"2","label":"explains"}]}"#,
+        );
+        let ix = indexer_at(dir.path());
+        ix.index_workspace().unwrap();
+        ix.index_workspace().unwrap();
+        assert_eq!(ix.database().count_edges().unwrap(), 2);
+
+        std::fs::create_dir_all(dir.path().join("docs/consensus")).unwrap();
+        std::fs::rename(
+            dir.path().join("docs/raft.md"),
+            dir.path().join("docs/consensus/raft.md"),
+        )
+        .unwrap();
+        ix.index_workspace().unwrap();
+
+        let mut edges: Vec<(String, String)> = ix
+            .database()
+            .get_all_edges()
+            .unwrap()
+            .into_iter()
+            .map(|e| (e.source_id, e.target_id))
+            .collect();
+        edges.sort();
+        assert_eq!(
+            edges,
+            [
+                ("docs/a".to_string(), "docs/consensus/raft".to_string()),
+                ("docs/consensus/raft".to_string(), "docs/a".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn newly_ignored_note_is_removed() {
+        let dir = tempdir().unwrap();
+        write(dir.path(), "private/plan.md", "# Plan\nSecret text.\n");
+        indexer_at(dir.path()).index_workspace().unwrap();
+        write(dir.path(), ".rustbrainignore", "private/\n");
+
+        let ix = indexer_at(dir.path());
+        ix.index_workspace().unwrap();
+        assert!(ix.database().search_fts("secret").unwrap().is_empty());
+    }
+
+    #[test]
+    fn imported_nodes_survive_sync() {
+        let dir = tempdir().unwrap();
+        write(dir.path(), "docs/local.md", "# Local\nBody.\n");
+        let ix = indexer_at(dir.path());
+        let db = ix.database();
+        // Same rows a bundle import writes: a foreign path and hash, no text to search.
+        for id in ["docs/shared", "docs/rescoped"] {
+            db.insert_node(&Node {
+                id: id.into(),
+                node_type: NodeType::Concept,
+                title: id.into(),
+                file_path: Some(format!("{id}.md")),
+                symbol_hash: None,
+                summary: None,
+                content_hash: Some("foreign".into()),
+                scope: crate::scopes::MAIN_SCOPE.to_string(),
+                created_at: 1,
+                updated_at: 1,
+            })
+            .unwrap();
+        }
+        db.set_node_scope("docs/rescoped", "team").unwrap();
+
+        ix.index_workspace().unwrap();
+        assert!(ix.database().get_node("docs/shared").unwrap().is_some());
+        assert!(ix.database().get_node("docs/rescoped").unwrap().is_some());
+    }
+
+    #[cfg(feature = "ast")]
+    #[test]
+    fn removed_symbol_goes_but_unreadable_file_keeps_its_nodes() {
+        let dir = tempdir().unwrap();
+        write(
+            dir.path(),
+            "src/lib.rs",
+            "pub fn stays() {}\npub fn goes() {}\n",
+        );
+        write(dir.path(), "src/bad.rs", "pub fn kept() {}\n");
+        let ix = indexer_at(dir.path());
+        ix.index_workspace().unwrap();
+        assert_eq!(ix.database().count_symbol_anchors().unwrap(), 3);
+
+        write(dir.path(), "src/lib.rs", "pub fn stays() {}\n");
+        std::fs::write(dir.path().join("src/bad.rs"), [0xff, 0xfe, 0x00]).unwrap();
+        let stats = ix.index_workspace().unwrap();
+        assert_eq!(stats.file_errors, 1);
+
+        let mut titles: Vec<String> = ix
+            .database()
+            .get_all_nodes()
+            .unwrap()
+            .into_iter()
+            .map(|n| n.title)
+            .collect();
+        titles.sort();
+        assert_eq!(titles, ["kept", "stays"]);
+        assert_eq!(ix.database().count_symbol_anchors().unwrap(), 2);
     }
 }

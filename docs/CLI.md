@@ -249,6 +249,10 @@ Indexes Markdown, Canvas (if present), Rust AST symbols; resolves WikiLinks / `s
 Also indexes **rustdoc WikiLinks**: `/// See [[docs/adr/…]]` creates `doc_links` edges
 from the symbol node to the note (bidirectional graph with note-side `symbol:…` anchors).
 
+Notes and symbols whose file was deleted, renamed or newly ignored are removed from the
+brain, and the count is printed to stderr. Links that pointed at them are resolved again and
+become pending if nothing matches. Nodes from `import` (`.brainbundle`) are kept.
+
 Reports `file_errors=N` when individual files fail (does not abort the whole walk).
 
 ---
