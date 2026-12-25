@@ -6,6 +6,52 @@ use std::fs;
 use tempfile::tempdir;
 
 #[test]
+fn links_auto_ignores_the_scope_tag_sync_adds() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir_all(root.join("docs/concepts")).unwrap();
+    fs::create_dir_all(root.join("crates/core/src")).unwrap();
+    fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"crates/*\"]\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("crates/core/Cargo.toml"),
+        "[package]\nname = \"core\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .unwrap();
+    fs::write(root.join("crates/core/src/lib.rs"), "pub fn core_fn() {}\n").unwrap();
+    for (name, title) in [("tides", "Tides"), ("bread", "Bread"), ("chess", "Chess")] {
+        fs::write(
+            root.join(format!("docs/concepts/{name}.md")),
+            format!("---\ntype: concept\n---\n# {title}\n\nAll about {name}.\n"),
+        )
+        .unwrap();
+    }
+
+    for args in [
+        &["init", "."][..],
+        &["scopes", "enable", "--cargo", "-w", "."],
+        &["sync", "."],
+    ] {
+        cargo_bin_cmd!("rustbrain")
+            .current_dir(root)
+            .args(args)
+            .assert()
+            .success();
+    }
+
+    cargo_bin_cmd!("rustbrain")
+        .current_dir(root)
+        .args(["links", "--auto", "--json", "-w", "."])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("scope:main").not())
+        .stdout(predicate::str::contains("\"edges_upserted\": 0"));
+}
+
+#[test]
 fn scopes_detect_enable_list_and_query_scope() {
     let dir = tempdir().unwrap();
     let root = dir.path();

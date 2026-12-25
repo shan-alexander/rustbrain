@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 /// Soft edge: same filename stem under different paths (e.g. goals/x.md ↔ concepts/x.md).
 pub const REL_AUTO_FILENAME: &str = "auto_filename";
-/// Soft edge: shared tag (excluding trivial type-only tags).
+/// Soft edge: shared tag (excluding note-type tags and the `scope:<id>` tags sync adds).
 pub const REL_AUTO_TAG: &str = "auto_tag";
 
 /// Default weight for filename-stem matches.
@@ -91,9 +91,17 @@ pub fn path_stem(file_path: &str) -> Option<String> {
     Some(stem)
 }
 
+/// Tags that say what kind of note this is or where it lives, not what it is about.
+///
+/// Sync writes a `scope:<id>` tag on notes for search, so linking on it would join
+/// every pair of notes in the scope.
 fn trivial_tag(tag: &str) -> bool {
+    let tag = tag.to_ascii_lowercase();
+    if tag.starts_with("scope:") {
+        return true;
+    }
     matches!(
-        tag.to_ascii_lowercase().as_str(),
+        tag.as_str(),
         "goal"
             | "adr"
             | "concept"
@@ -587,5 +595,58 @@ mod tests {
         let report = run_auto_link(&db, Some(Path::new("docs/goals/foo.md"))).unwrap();
         assert!(report.edges_upserted >= 2);
         assert!(report.scope.contains("docs/goals/foo"));
+    }
+
+    /// Insert a note, tag it, then assign its scope the way sync does.
+    fn scoped_note(db: &Database, name: &str, scope: &str, tags: &[&str]) -> String {
+        let id = format!("docs/concepts/{name}");
+        let n = note(&id, NodeType::Concept, &format!("{id}.md"), name);
+        db.insert_node(&n).unwrap();
+        let tags: Vec<String> = tags.iter().map(|t| t.to_string()).collect();
+        db.replace_node_tags(&id, &tags).unwrap();
+        db.set_node_scope(&id, scope).unwrap();
+        id
+    }
+
+    #[test]
+    fn scope_tags_do_not_link_unrelated_notes() {
+        let db = Database::open_in_memory().unwrap();
+        for i in 0..5 {
+            scoped_note(&db, &format!("core-{i}"), "core", &[]);
+            scoped_note(&db, &format!("main-{i}"), crate::scopes::MAIN_SCOPE, &[]);
+        }
+
+        let report = run_auto_link(&db, None).unwrap();
+        assert_eq!(report.edges_upserted, 0, "{:?}", report.applied);
+        assert!(db.get_all_edges().unwrap().is_empty());
+
+        let one = run_auto_link(&db, Some(Path::new("docs/concepts/core-0.md"))).unwrap();
+        assert_eq!(one.edges_upserted, 0, "{:?}", one.applied);
+    }
+
+    #[test]
+    fn real_shared_tag_still_links_across_scopes() {
+        let db = Database::open_in_memory().unwrap();
+        let a = scoped_note(&db, "wal", "core", &["storage"]);
+        // Enough same-scope notes to fill the 24-suggestion cap ahead of `zz-backup`.
+        for i in 0..30 {
+            scoped_note(&db, &format!("filler-{i:02}"), "core", &[]);
+        }
+        let b = scoped_note(&db, "zz-backup", "cli", &["storage"]);
+
+        let orphans = list_orphan_notes(&db).unwrap();
+        let wal = orphans.iter().find(|o| o.id == a).unwrap();
+        let targets: Vec<&str> = wal
+            .suggestions
+            .iter()
+            .map(|s| s.target_id.as_str())
+            .collect();
+        assert_eq!(targets, [b.as_str()]);
+        assert_eq!(wal.suggestions[0].reason, "shared tag(s): storage");
+
+        run_auto_link(&db, None).unwrap();
+        let edges = db.get_all_edges().unwrap();
+        assert_eq!(edges.len(), 2, "one pair, both directions: {edges:?}");
+        assert!(edges.iter().all(|e| e.relation_type == REL_AUTO_TAG));
     }
 }
