@@ -370,15 +370,8 @@ pub fn run_auto_link(db: &Database, target: Option<&Path>) -> Result<AutoLinkRep
                 for j in (i + 1)..uniq.len() {
                     let a = &uniq[i];
                     let b = &uniq[j];
-                    edges_upserted += upsert_auto_pair(
-                        db,
-                        a,
-                        b,
-                        REL_AUTO_TAG,
-                        WEIGHT_AUTO_TAG,
-                        now,
-                        &mut pairs,
-                    )?;
+                    edges_upserted +=
+                        upsert_auto_pair(db, a, b, REL_AUTO_TAG, WEIGHT_AUTO_TAG, now, &mut pairs)?;
                     if applied.len() < 50 {
                         let bt = all
                             .iter()
@@ -559,9 +552,10 @@ mod tests {
 
         let orphans = list_orphan_notes(&db).unwrap();
         assert_eq!(orphans.len(), 2);
-        assert!(orphans
+        assert!(orphans.iter().any(|o| o
+            .suggestions
             .iter()
-            .any(|o| o.suggestions.iter().any(|s| s.relation_type == REL_AUTO_FILENAME)));
+            .any(|s| s.relation_type == REL_AUTO_FILENAME)));
 
         let report = run_auto_link(&db, None).unwrap();
         assert!(report.edges_upserted >= 2);
@@ -570,11 +564,7 @@ mod tests {
 
         // After auto-link only, still orphan re: *explicit* edges
         let orphans2 = list_orphan_notes(&db).unwrap();
-        assert_eq!(
-            orphans2.len(),
-            2,
-            "auto edges must not count as explicit"
-        );
+        assert_eq!(orphans2.len(), 2, "auto edges must not count as explicit");
     }
 
     #[test]

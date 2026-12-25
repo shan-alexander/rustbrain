@@ -388,7 +388,11 @@ pub fn naive_walk_search(root: &Path, query: &str, limit: usize) -> std::io::Res
 /// rustbrain’s index but without FTS5 ranking (full table scan + `LIKE %token%`).
 ///
 /// Models “store docs in SQLite but skip inverted index / BM25.”
-pub fn sqlite_like_search(db_path: &Path, query: &str, limit: usize) -> rusqlite::Result<Vec<(String, f32)>> {
+pub fn sqlite_like_search(
+    db_path: &Path,
+    query: &str,
+    limit: usize,
+) -> rusqlite::Result<Vec<(String, f32)>> {
     let conn = rusqlite::Connection::open(db_path)?;
     let tokens: Vec<String> = query
         .split_whitespace()
@@ -511,7 +515,10 @@ pub fn naive_wikilink_bfs(adj: &WikiAdj, root_id: &str, hops: usize) -> usize {
             continue;
         }
         let outs = adj.get(&id).map(|v| v.as_slice()).unwrap_or(&[]);
-        let ins = reverse.get(id.as_str()).map(|v| v.as_slice()).unwrap_or(&[]);
+        let ins = reverse
+            .get(id.as_str())
+            .map(|v| v.as_slice())
+            .unwrap_or(&[]);
         for n in outs.iter().map(|s| s.as_str()).chain(ins.iter().copied()) {
             edges += 1;
             if seen.insert(n.to_string()) {
@@ -573,4 +580,3 @@ pub fn touch_append(path: &Path, marker: &str) -> std::io::Result<()> {
     writeln!(f, "\n<!-- {marker} -->")?;
     Ok(())
 }
-

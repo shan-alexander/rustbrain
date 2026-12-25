@@ -9,7 +9,7 @@
 //! - **No invention:** never create stub notes or free-form prose.
 //!
 //! Phase 0 closes the `pending_links` ledger when targets now resolve uniquely.
-//! Phase 1 (`discover`) compiles a [`LinkLexicon`] and scans note bodies with
+//! Phase 1 (`discover`) compiles a `LinkLexicon` and scans note bodies with
 //! Aho–Corasick for unmarked entity mentions.
 
 use crate::error::{BrainError, Result};
@@ -225,7 +225,10 @@ impl ApplyReport {
             ));
         }
         if self.edits.len() > 80 {
-            out.push_str(&format!("  … {} more (use --json)\n", self.edits.len() - 80));
+            out.push_str(&format!(
+                "  … {} more (use --json)\n",
+                self.edits.len() - 80
+            ));
         }
         for w in &self.warnings {
             out.push_str(&format!("  warning: {w}\n"));
@@ -235,7 +238,9 @@ impl ApplyReport {
                 "tip: re-run with `rustbrain links --apply --write` to apply AUTO edits\n",
             );
         } else if !self.dry_run && self.written > 0 && self.recommend_sync {
-            out.push_str("tip: run `rustbrain sync` (or rely on auto-sync) so pending/edges refresh\n");
+            out.push_str(
+                "tip: run `rustbrain sync` (or rely on auto-sync) so pending/edges refresh\n",
+            );
         } else if self.auto_planned == 0 && self.suggest_planned == 0 && self.skipped > 0 {
             out.push_str(
                 "tip: pending targets may not resolve yet — create notes or fix titles, then sync\n",
@@ -253,11 +258,7 @@ impl ApplyReport {
 // ── entry point ─────────────────────────────────────────────────────────────
 
 /// Plan (and optionally apply) link normalizations and discoveries.
-pub fn apply_links(
-    workspace: &Path,
-    db: &Database,
-    opts: &ApplyOptions,
-) -> Result<ApplyReport> {
+pub fn apply_links(workspace: &Path, db: &Database, opts: &ApplyOptions) -> Result<ApplyReport> {
     let dry_run = !opts.write || opts.dry_run;
     let limit = opts.limit.max(1);
 
@@ -564,7 +565,10 @@ pub fn apply_links(
         .iter()
         .filter(|e| e.tier == ApplyTier::Auto && e.after.is_some())
         .count();
-    let suggest_planned = edits.iter().filter(|e| e.tier == ApplyTier::Suggest).count();
+    let suggest_planned = edits
+        .iter()
+        .filter(|e| e.tier == ApplyTier::Suggest)
+        .count();
     let skipped = edits.iter().filter(|e| e.tier == ApplyTier::Skip).count();
 
     files_planned.sort();
@@ -672,8 +676,17 @@ fn prioritize_and_cap_ops(
     limit: usize,
 ) {
     enum CapKind {
-        Span { path: PathBuf, start: usize, end: usize, priority: u8 },
-        Related { path: PathBuf, target: String, priority: u8 },
+        Span {
+            path: PathBuf,
+            start: usize,
+            end: usize,
+            priority: u8,
+        },
+        Related {
+            path: PathBuf,
+            target: String,
+            priority: u8,
+        },
     }
 
     let mut all: Vec<CapKind> = Vec::new();
@@ -765,9 +778,7 @@ fn build_adjacency(db: &Database) -> Result<HashMap<String, HashSet<String>>> {
         adj.entry(e.source_id.clone())
             .or_default()
             .insert(e.target_id.clone());
-        adj.entry(e.target_id)
-            .or_default()
-            .insert(e.source_id);
+        adj.entry(e.target_id).or_default().insert(e.source_id);
     }
     Ok(adj)
 }
@@ -809,10 +820,7 @@ fn pattern_kind_from_u8(v: u8) -> PatternKind {
     }
 }
 
-fn lexicon_fingerprint(
-    nodes: &HashMap<String, Node>,
-    aliases: &HashMap<String, String>,
-) -> String {
+fn lexicon_fingerprint(nodes: &HashMap<String, Node>, aliases: &HashMap<String, String>) -> String {
     let mut lines: Vec<String> = nodes
         .values()
         .map(|n| {
@@ -851,13 +859,7 @@ fn load_or_compile_lexicon(
                         let surfaces = cached
                             .surfaces
                             .into_iter()
-                            .map(|s| {
-                                (
-                                    s.surface,
-                                    s.node_id,
-                                    pattern_kind_from_u8(s.kind),
-                                )
-                            })
+                            .map(|s| (s.surface, s.node_id, pattern_kind_from_u8(s.kind)))
                             .collect();
                         return Ok((
                             LinkLexicon {
@@ -938,7 +940,10 @@ fn insert_related_links(content: &str, links: &[RelatedInsert]) -> String {
         // Find end of heading line
         let after_nl = idx + 1;
         let rest = &out[after_nl..];
-        let line_end = rest.find('\n').map(|i| after_nl + i + 1).unwrap_or(out.len());
+        let line_end = rest
+            .find('\n')
+            .map(|i| after_nl + i + 1)
+            .unwrap_or(out.len());
         let insert_at = line_end;
         let block = format!("{}\n", lines_to_add.join("\n"));
         out.insert_str(insert_at, &block);
@@ -999,6 +1004,7 @@ fn plan_pending_no_file(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn plan_pending_for_file(
     source_id: &str,
     rel: &str,
@@ -1015,8 +1021,7 @@ fn plan_pending_for_file(
     let spans = extract_wikilink_spans(content);
 
     for p in pendings {
-        let resolved =
-            resolve_pending_target(&p.raw_target, ids, aliases, titles, symbol_ids);
+        let resolved = resolve_pending_target(&p.raw_target, ids, aliases, titles, symbol_ids);
 
         let Some(target_id) = resolved else {
             edits.push(ApplyEdit {
@@ -1027,8 +1032,7 @@ fn plan_pending_for_file(
                 target_id: None,
                 before: p.raw_target.clone(),
                 after: None,
-                reason: "target does not uniquely resolve — create the note or disambiguate"
-                    .into(),
+                reason: "target does not uniquely resolve — create the note or disambiguate".into(),
                 written: false,
                 span: None,
             });
@@ -1066,12 +1070,15 @@ fn plan_pending_for_file(
                 });
                 continue;
             }
-            file_ops.entry(abs.to_path_buf()).or_default().push(SpanReplace {
-                start: sp.start,
-                end: sp.end,
-                replacement: after.clone(),
-                priority: 0,
-            });
+            file_ops
+                .entry(abs.to_path_buf())
+                .or_default()
+                .push(SpanReplace {
+                    start: sp.start,
+                    end: sp.end,
+                    replacement: after.clone(),
+                    priority: 0,
+                });
             edits.push(ApplyEdit {
                 tier: ApplyTier::Auto,
                 kind: ApplyKind::PendingWikiNormalize,
@@ -1244,10 +1251,7 @@ enum PatternKind {
 }
 
 impl LinkLexicon {
-    fn compile(
-        nodes: &HashMap<String, Node>,
-        aliases: &HashMap<String, String>,
-    ) -> Result<Self> {
+    fn compile(nodes: &HashMap<String, Node>, aliases: &HashMap<String, String>) -> Result<Self> {
         // surface_lower → set of node ids (for ambiguity)
         let mut map: HashMap<String, HashSet<String>> = HashMap::new();
         let mut original_case: HashMap<String, String> = HashMap::new();
@@ -1259,7 +1263,14 @@ impl LinkLexicon {
                 if let Some(name) = n.id.rsplit('/').next() {
                     // Prefer Type::method last segment after ::
                     let short = name.rsplit("::").next().unwrap_or(name);
-                    add_surface(&mut map, &mut original_case, &mut kinds, short, &n.id, PatternKind::SymbolName);
+                    add_surface(
+                        &mut map,
+                        &mut original_case,
+                        &mut kinds,
+                        short,
+                        &n.id,
+                        PatternKind::SymbolName,
+                    );
                 }
                 continue;
             }
@@ -1310,7 +1321,12 @@ impl LinkLexicon {
                 continue;
             }
             if ids.len() != 1 {
-                ambiguous.push(original_case.get(lower).cloned().unwrap_or_else(|| lower.clone()));
+                ambiguous.push(
+                    original_case
+                        .get(lower)
+                        .cloned()
+                        .unwrap_or_else(|| lower.clone()),
+                );
                 continue;
             }
             let id = ids.iter().next().unwrap().clone();
@@ -1346,12 +1362,10 @@ impl LinkLexicon {
     }
 
     fn node_for_pattern_index(&self, idx: usize) -> Option<(&str, PatternKind)> {
-        self.surfaces
-            .get(idx)
-            .map(|(s, id, k)| {
-                let _ = s;
-                (id.as_str(), *k)
-            })
+        self.surfaces.get(idx).map(|(s, id, k)| {
+            let _ = s;
+            (id.as_str(), *k)
+        })
     }
 }
 
@@ -1368,8 +1382,12 @@ fn add_surface(
         return;
     }
     let lower = s.to_ascii_lowercase();
-    map.entry(lower.clone()).or_default().insert(node_id.to_string());
-    original_case.entry(lower.clone()).or_insert_with(|| s.to_string());
+    map.entry(lower.clone())
+        .or_default()
+        .insert(node_id.to_string());
+    original_case
+        .entry(lower.clone())
+        .or_insert_with(|| s.to_string());
     kinds.entry(lower).or_insert(kind);
 }
 
@@ -1557,6 +1575,7 @@ fn is_stop_surface(lower: &str) -> bool {
     ) || lower.len() <= 2
 }
 
+#[allow(clippy::too_many_arguments)]
 fn plan_discover_for_file(
     source: &Node,
     rel: &str,
@@ -2036,13 +2055,8 @@ mod tests {
             &["LogCompaction".into(), "Log Compaction".into()],
         )
         .unwrap();
-        db.insert_pending_link(
-            "docs/concepts/raft",
-            "LogCompaction",
-            "relates_to",
-            now,
-        )
-        .unwrap();
+        db.insert_pending_link("docs/concepts/raft", "LogCompaction", "relates_to", now)
+            .unwrap();
         (dir, db, ws)
     }
 
@@ -2070,7 +2084,11 @@ mod tests {
             .iter()
             .find(|e| e.kind == ApplyKind::PendingWikiNormalize)
             .expect("normalize edit");
-        assert!(e.after.as_ref().unwrap().contains("docs/concepts/logcompaction"));
+        assert!(e
+            .after
+            .as_ref()
+            .unwrap()
+            .contains("docs/concepts/logcompaction"));
         // file unchanged
         let body = fs::read_to_string(ws.join("docs/concepts/raft.md")).unwrap();
         assert!(body.contains("[[LogCompaction]]"));
@@ -2194,7 +2212,8 @@ mod tests {
         .unwrap();
         let body = fs::read_to_string(ws.join("docs/concepts/logcompaction.md")).unwrap();
         assert!(
-            body.contains("[[docs/concepts/raft|Raft]]") || report.suggest_planned + report.auto_planned > 0,
+            body.contains("[[docs/concepts/raft|Raft]]")
+                || report.suggest_planned + report.auto_planned > 0,
             "body={body} report={:?}",
             report.edits
         );

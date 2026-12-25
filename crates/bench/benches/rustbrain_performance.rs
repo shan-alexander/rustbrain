@@ -22,15 +22,13 @@
 
 use bench::{
     densify_plan, grep_ranked_concat_context, naive_concat_context, naive_regex_wikilinks,
-    naive_walk_search, naive_wikilink_bfs, rb_query, rebuild_wikilink_adj, sample_markdown_with_links,
-    sample_plan_markdown, sqlite_like_search, touch_append, BenchWorkspace, KEYWORD_RAFT,
-    KEYWORD_SQLITE,
+    naive_walk_search, naive_wikilink_bfs, rb_query, rebuild_wikilink_adj,
+    sample_markdown_with_links, sample_plan_markdown, sqlite_like_search, touch_append,
+    BenchWorkspace, KEYWORD_RAFT, KEYWORD_SQLITE,
 };
-use criterion::{
-    black_box, criterion_group, criterion_main, BenchmarkId, Criterion, Throughput,
-};
+use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
 use rustbrain_core::{
-    extract_wikilinks, CsrMmapGraph, GraphOptions, QueryOptions, Brain, ContextOptions,
+    extract_wikilinks, Brain, ContextOptions, CsrMmapGraph, GraphOptions, QueryOptions,
 };
 use std::time::Duration;
 
@@ -108,17 +106,13 @@ fn bench_context(c: &mut Criterion) {
             })
         });
 
-        g.bench_with_input(
-            BenchmarkId::new("alt_path_order_concat", n),
-            &n,
-            |b, _| {
-                b.iter(|| {
-                    let (count, chars) =
-                        naive_concat_context(black_box(&ws.root), black_box(max_chars)).unwrap();
-                    black_box((count, chars))
-                })
-            },
-        );
+        g.bench_with_input(BenchmarkId::new("alt_path_order_concat", n), &n, |b, _| {
+            b.iter(|| {
+                let (count, chars) =
+                    naive_concat_context(black_box(&ws.root), black_box(max_chars)).unwrap();
+                black_box((count, chars))
+            })
+        });
 
         g.bench_with_input(
             BenchmarkId::new("alt_grep_rank_then_concat", n),
@@ -287,16 +281,16 @@ fn bench_query_variants(c: &mut Criterion) {
     let brain = ws.open_brain().expect("open");
 
     g.bench_function("human_notes_only_sqlite", |b| {
-        b.iter(|| {
-            rb_query(black_box(&brain), black_box(KEYWORD_SQLITE), 25).unwrap()
-        })
+        b.iter(|| rb_query(black_box(&brain), black_box(KEYWORD_SQLITE), 25).unwrap())
     });
 
     g.bench_function("with_symbols_raft", |b| {
         b.iter(|| {
-            let mut opts = QueryOptions::default();
-            opts.limit = 25;
-            opts.no_symbols = false;
+            let opts = QueryOptions {
+                limit: 25,
+                no_symbols: false,
+                ..Default::default()
+            };
             let hits = brain
                 .query_ranked(black_box(KEYWORD_RAFT), black_box(&opts))
                 .unwrap();

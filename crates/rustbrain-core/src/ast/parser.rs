@@ -64,8 +64,7 @@ impl CodeAstParser {
             return Ok(all_anchors);
         }
 
-        let entries =
-            std::fs::read_dir(dir_path).map_err(|e| AstError::Message(e.to_string()))?;
+        let entries = std::fs::read_dir(dir_path).map_err(|e| AstError::Message(e.to_string()))?;
         for entry in entries {
             let entry = entry.map_err(|e| AstError::Message(e.to_string()))?;
             let path = entry.path();
@@ -174,11 +173,7 @@ fn extract_impl_type(node: &Node, source: &[u8]) -> Option<String> {
     // Prefer type field; fall back to scanning children for type_identifier.
     if let Some(t) = node.child_by_field_name("type") {
         if let Ok(text) = t.utf8_text(source) {
-            let name = text
-                .split(['<', ' ', ':'])
-                .next()
-                .unwrap_or(text)
-                .trim();
+            let name = text.split(['<', ' ', ':']).next().unwrap_or(text).trim();
             if !name.is_empty() {
                 return Some(name.to_string());
             }

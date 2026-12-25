@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 /// First-class domain node types in a rustbrain repository.
 ///
 /// Serialized as `snake_case` strings in YAML frontmatter and SQLite.
-/// Root hubs: `CHANGELOG.md` → [`Changelog`], `ROADMAP.md` / `BACKLOG.md` → [`Plan`].
+/// Root hubs: `CHANGELOG.md` → [`Changelog`](NodeType::Changelog), `ROADMAP.md` / `BACKLOG.md` → [`Plan`](NodeType::Plan).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NodeType {
@@ -23,7 +23,7 @@ pub enum NodeType {
     Concept,
     /// Time-bound investigation (comparison, diagnosis, data/bench review, options).
     ///
-    /// Often agent-authored and dated; may recommend but is **not** a decision (see [`Adr`]).
+    /// Often agent-authored and dated; may recommend but is **not** a decision (see [`Adr`](NodeType::Adr)).
     /// Can link to many goals, concepts, edge cases, and symbols without implying a DAG step.
     Analysis,
     /// Codebase AST entity (function, struct, trait, module) from Tree-Sitter.
@@ -250,10 +250,7 @@ impl ContextBundle {
     /// Render as Markdown suitable for human reading or agent system prompts.
     pub fn to_markdown(&self) -> String {
         let mut out = String::new();
-        out.push_str(&format!(
-            "## rustbrain context for: `{}`\n\n",
-            self.prompt
-        ));
+        out.push_str(&format!("## rustbrain context for: `{}`\n\n", self.prompt));
         out.push_str(&format!(
             "- latency: {} µs | tokens: ~{}/{} | packed: {} | neighbors: {} | graph: {}n/{}e\n\n",
             self.latency_us,
@@ -325,37 +322,22 @@ impl ContextBundle {
                 n.hop,
                 n.score_hint
             ));
-            out.push_str(&format!(
-                "    <title>{}</title>\n",
-                xml_escape(&n.title)
-            ));
+            out.push_str(&format!("    <title>{}</title>\n", xml_escape(&n.title)));
             if let Some(s) = &n.summary {
-                out.push_str(&format!(
-                    "    <summary>{}</summary>\n",
-                    xml_escape(s)
-                ));
+                out.push_str(&format!("    <summary>{}</summary>\n", xml_escape(s)));
             }
             if let Some(ex) = &n.excerpt {
-                out.push_str(&format!(
-                    "    <excerpt>{}</excerpt>\n",
-                    xml_escape(ex)
-                ));
+                out.push_str(&format!("    <excerpt>{}</excerpt>\n", xml_escape(ex)));
             }
             if let Some(p) = &n.file_path {
-                out.push_str(&format!(
-                    "    <path>{}</path>\n",
-                    xml_escape(p)
-                ));
+                out.push_str(&format!("    <path>{}</path>\n", xml_escape(p)));
             }
             out.push_str("  </node>\n");
         }
         if !self.neighbor_ids.is_empty() {
             out.push_str("  <neighbors>\n");
             for id in &self.neighbor_ids {
-                out.push_str(&format!(
-                    "    <id>{}</id>\n",
-                    xml_escape(id)
-                ));
+                out.push_str(&format!("    <id>{}</id>\n", xml_escape(id)));
             }
             out.push_str("  </neighbors>\n");
         }

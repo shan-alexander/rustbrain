@@ -10,7 +10,9 @@
 //! 5. Compiles `.brain/graph.mmap` when the `mmap` feature is on
 
 use crate::error::{BrainError, Result};
-use crate::id::{content_hash, node_id_from_rel_path, rel_path_from_workspace, resolve_link_target};
+use crate::id::{
+    content_hash, node_id_from_rel_path, rel_path_from_workspace, resolve_link_target,
+};
 use crate::ignore::IgnoreSet;
 use crate::storage::Database;
 use crate::types::{Edge, Node, NodeType, SyncStats};
@@ -39,9 +41,8 @@ impl WorkspaceIndexer {
         // Also auto-import gitignore when .rustbrainignore asks for it.
         let import_gi = import_gi || rustbrainignore_requests_gitignore(&workspace);
         let ignore = IgnoreSet::load(&workspace, import_gi).unwrap_or_default();
-        let scopes = crate::scopes::load_manifest(&workspace).unwrap_or_else(|_| {
-            crate::scopes::WorkspaceManifest::single(&workspace)
-        });
+        let scopes = crate::scopes::load_manifest(&workspace)
+            .unwrap_or_else(|_| crate::scopes::WorkspaceManifest::single(&workspace));
         Self {
             db,
             workspace,
@@ -69,8 +70,8 @@ impl WorkspaceIndexer {
         let mut stats = SyncStats::default();
 
         #[cfg(feature = "ast")]
-        let mut ast_parser = crate::ast::CodeAstParser::new_rust()
-            .map_err(|e| BrainError::Ast(e.to_string()))?;
+        let mut ast_parser =
+            crate::ast::CodeAstParser::new_rust().map_err(|e| BrainError::Ast(e.to_string()))?;
 
         self.walk_and_index(
             &self.workspace,
@@ -209,9 +210,9 @@ impl WorkspaceIndexer {
                         parsed.unwrap_or(NodeType::Changelog)
                     }
                     // ROADMAP / BACKLOG → Plan (roadmaps, tasklists, todos).
-                    Some(
-                        crate::hubs::ProjectHub::Roadmap | crate::hubs::ProjectHub::Backlog,
-                    ) => parsed.unwrap_or(NodeType::Plan),
+                    Some(crate::hubs::ProjectHub::Roadmap | crate::hubs::ProjectHub::Backlog) => {
+                        parsed.unwrap_or(NodeType::Plan)
+                    }
                     None => parsed.unwrap_or(NodeType::Concept),
                 }
             }
@@ -220,9 +221,9 @@ impl WorkspaceIndexer {
                 match hub {
                     Some(crate::hubs::ProjectHub::Readme) => NodeType::Goal,
                     Some(crate::hubs::ProjectHub::Changelog) => NodeType::Changelog,
-                    Some(
-                        crate::hubs::ProjectHub::Roadmap | crate::hubs::ProjectHub::Backlog,
-                    ) => NodeType::Plan,
+                    Some(crate::hubs::ProjectHub::Roadmap | crate::hubs::ProjectHub::Backlog) => {
+                        NodeType::Plan
+                    }
                     None => NodeType::Concept,
                 }
             }
@@ -287,11 +288,7 @@ impl WorkspaceIndexer {
             || hub == Some(crate::hubs::ProjectHub::Roadmap)
             || hub == Some(crate::hubs::ProjectHub::Backlog)
         {
-            crate::plan_status::enrich_plan_index_fields(
-                body,
-                fm_status.as_deref(),
-                &base_summary,
-            )
+            crate::plan_status::enrich_plan_index_fields(body, fm_status.as_deref(), &base_summary)
         } else {
             (body.to_string(), base_summary)
         };
@@ -380,14 +377,19 @@ impl WorkspaceIndexer {
                 h,
                 crate::hubs::ProjectHub::Roadmap | crate::hubs::ProjectHub::Backlog
             ) {
-                if let Some(st) = fm_status.as_deref().and_then(crate::plan_status::PlanStatus::parse)
+                if let Some(st) = fm_status
+                    .as_deref()
+                    .and_then(crate::plan_status::PlanStatus::parse)
                 {
                     extra_aliases.push(st.as_str().to_string());
                 }
             }
         }
         if node_type == NodeType::Plan {
-            if let Some(st) = fm_status.as_deref().and_then(crate::plan_status::PlanStatus::parse) {
+            if let Some(st) = fm_status
+                .as_deref()
+                .and_then(crate::plan_status::PlanStatus::parse)
+            {
                 extra_aliases.push(st.as_str().to_string());
                 extra_aliases.push(format!("status:{}", st.as_str()));
             }
@@ -402,8 +404,7 @@ impl WorkspaceIndexer {
                 .index_fts_on(conn, &node_id, &title, &fts_body, &tags_str)?;
 
             // Clear prior outbound edges + pending for this source (idempotent).
-            self.db
-                .clear_edges_from_on(conn, &node_id, "relates_to")?;
+            self.db.clear_edges_from_on(conn, &node_id, "relates_to")?;
             self.db.clear_edges_from_on(conn, &node_id, "anchors")?;
             self.db.clear_pending_links_for_on(conn, &node_id)?;
 
@@ -426,13 +427,8 @@ impl WorkspaceIndexer {
                     self.db.insert_edge_on(conn, &edge)?;
                     stats.edges_created += 1;
                 } else {
-                    self.db.insert_pending_link_on(
-                        conn,
-                        &node_id,
-                        raw_target,
-                        rel_type,
-                        now,
-                    )?;
+                    self.db
+                        .insert_pending_link_on(conn, &node_id, raw_target, rel_type, now)?;
                     stats.edges_pending += 1;
                 }
             }
@@ -450,8 +446,7 @@ impl WorkspaceIndexer {
     /// otherwise records pending links. Requires the `obsidian` feature.
     #[cfg(feature = "obsidian")]
     pub fn index_canvas_file(&self, file_path: &Path, stats: &mut SyncStats) -> Result<()> {
-        if !file_path.exists() || file_path.extension().and_then(|e| e.to_str()) != Some("canvas")
-        {
+        if !file_path.exists() || file_path.extension().and_then(|e| e.to_str()) != Some("canvas") {
             return Ok(());
         }
 
@@ -548,10 +543,7 @@ impl WorkspaceIndexer {
                 if let Err(e) = result {
                     // Never abort a full-workspace sync for one bad file.
                     stats.file_errors += 1;
-                    eprintln!(
-                        "rustbrain: skip {} ({e})",
-                        path.display()
-                    );
+                    eprintln!("rustbrain: skip {} ({e})", path.display());
                 }
             }
         }
@@ -896,7 +888,9 @@ fn resolve_against_conn(conn: &rusqlite::Connection, raw: &str) -> Result<Option
 
     // Exact id
     let exact: Option<String> = conn
-        .query_row("SELECT id FROM nodes WHERE id = ?1", [&key], |row| row.get(0))
+        .query_row("SELECT id FROM nodes WHERE id = ?1", [&key], |row| {
+            row.get(0)
+        })
         .optional_compat()?;
     if exact.is_some() {
         return Ok(exact);
@@ -931,7 +925,9 @@ fn resolve_against_conn(conn: &rusqlite::Connection, raw: &str) -> Result<Option
     let mut suffix_hits = Vec::new();
     for r in rows {
         let id = r?;
-        if id == key || id.ends_with(&format!("/{key}")) || id.rsplit('/').next() == Some(key.as_str())
+        if id == key
+            || id.ends_with(&format!("/{key}"))
+            || id.rsplit('/').next() == Some(key.as_str())
         {
             suffix_hits.push(id);
         }
@@ -1075,9 +1071,13 @@ impl StorageEngine {
             !doc_links.is_empty(),
             "expected doc_links from rustdoc WikiLink, edges={edges:?}"
         );
-        assert!(doc_links.iter().any(|e| e.source_id.contains("StorageEngine")));
-        assert!(doc_links.iter().any(|e| e.target_id.contains("use-sqlite")
-            || e.target_id.contains("docs/adr/use-sqlite")));
+        assert!(doc_links
+            .iter()
+            .any(|e| e.source_id.contains("StorageEngine")));
+        assert!(doc_links
+            .iter()
+            .any(|e| e.target_id.contains("use-sqlite")
+                || e.target_id.contains("docs/adr/use-sqlite")));
     }
 
     #[test]
@@ -1141,7 +1141,10 @@ impl StorageEngine {
             .unwrap()
             .unwrap_or_default();
         assert!(fts.contains("status:in_progress"), "fts={fts}");
-        assert!(fts.contains("status:done") || fts.contains("task:done:"), "fts={fts}");
+        assert!(
+            fts.contains("status:done") || fts.contains("task:done:"),
+            "fts={fts}"
+        );
         let hits = indexer
             .database()
             .search_ranked("status:in_progress", &crate::query::QueryOptions::human())

@@ -187,7 +187,7 @@ mod tests {
             )
             .unwrap();
         assert!(scope.contains("scope") || true); // column may only appear via ALTER
-        // Insert without explicit scope uses default after migrate_v2 path on v1-only table.
+                                                  // Insert without explicit scope uses default after migrate_v2 path on v1-only table.
         conn.execute(
             "INSERT INTO nodes (id, node_type, title, created_at, updated_at)
              VALUES ('t', 'concept', 'T', 1, 1)",

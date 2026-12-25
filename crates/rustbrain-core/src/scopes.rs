@@ -173,17 +173,17 @@ impl WorkspaceManifest {
     /// Look up a SubBrain by id or alias.
     pub fn find_scope(&self, id_or_alias: &str) -> Option<&ScopeDef> {
         let key = id_or_alias.trim();
-        self.scopes.iter().find(|s| {
-            s.id == key || s.aliases.iter().any(|a| a == key)
-        })
+        self.scopes
+            .iter()
+            .find(|s| s.id == key || s.aliases.iter().any(|a| a == key))
     }
 
     /// Mut look up.
     pub fn find_scope_mut(&mut self, id_or_alias: &str) -> Option<&mut ScopeDef> {
         let key = id_or_alias.trim().to_string();
-        self.scopes.iter_mut().find(|s| {
-            s.id == key || s.aliases.iter().any(|a| a == &key)
-        })
+        self.scopes
+            .iter_mut()
+            .find(|s| s.id == key || s.aliases.iter().any(|a| a == &key))
     }
 
     /// All known scope ids including main.
@@ -238,7 +238,9 @@ impl WorkspaceManifest {
                 if sa == sb {
                     continue;
                 }
-                if ra == rb || ra.starts_with(&(rb.clone() + "/")) || rb.starts_with(&(ra.clone() + "/"))
+                if ra == rb
+                    || ra.starts_with(&(rb.clone() + "/"))
+                    || rb.starts_with(&(ra.clone() + "/"))
                 {
                     errs.push(format!(
                         "overlapping roots {ra:?} (scope {sa}) and {rb:?} (scope {sb})"
@@ -251,10 +253,7 @@ impl WorkspaceManifest {
 }
 
 fn normalize_rel(p: &str) -> String {
-    p.replace('\\', "/")
-        .trim_matches('/')
-        .trim()
-        .to_string()
+    p.replace('\\', "/").trim_matches('/').trim().to_string()
 }
 
 /// Sanitize a user-provided scope id.
@@ -296,8 +295,8 @@ pub fn load_manifest(workspace: &Path) -> Result<WorkspaceManifest> {
 
 fn parse_manifest_json(raw: &str, workspace: &Path) -> Result<WorkspaceManifest> {
     // Backward compat: tiny v1 marker `{ "version": 1, "workspace": "..." }`
-    let v: serde_json::Value = serde_json::from_str(raw)
-        .map_err(|e| BrainError::other(format!("workspace.json: {e}")))?;
+    let v: serde_json::Value =
+        serde_json::from_str(raw).map_err(|e| BrainError::other(format!("workspace.json: {e}")))?;
     let version = v.get("version").and_then(|x| x.as_u64()).unwrap_or(1) as u32;
     if version <= 1 && v.get("mode").is_none() && v.get("scopes").is_none() {
         let mut m = WorkspaceManifest::single(workspace);
@@ -306,8 +305,8 @@ fn parse_manifest_json(raw: &str, workspace: &Path) -> Result<WorkspaceManifest>
         }
         return Ok(m);
     }
-    let mut m: WorkspaceManifest = serde_json::from_value(v)
-        .map_err(|e| BrainError::other(format!("workspace.json: {e}")))?;
+    let mut m: WorkspaceManifest =
+        serde_json::from_value(v).map_err(|e| BrainError::other(format!("workspace.json: {e}")))?;
     if m.main_id.trim().is_empty() {
         m.main_id = MAIN_SCOPE.to_string();
     }
@@ -453,10 +452,8 @@ fn expand_member_pattern(workspace: &Path, pat: &str) -> Result<Vec<String>> {
             } else {
                 format!("{}/{}/{}", normalize_rel(parent), name, rest)
             };
-            if workspace.join(&candidate).is_dir() || rest.is_empty() {
-                if workspace.join(&candidate).is_dir() {
-                    v.push(normalize_rel(&candidate));
-                }
+            if workspace.join(&candidate).is_dir() {
+                v.push(normalize_rel(&candidate));
             }
         }
         v.sort();
@@ -472,10 +469,7 @@ fn expand_member_pattern(workspace: &Path, pat: &str) -> Result<Vec<String>> {
 
 /// Suggest a path-stable SubBrain id for a directory name or path.
 pub fn suggest_scope_id(path: &Path) -> String {
-    let name = path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("crate");
+    let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("crate");
     let id = name.to_ascii_lowercase().replace('_', "-");
     if id.is_empty() || id == "main" {
         "project".into()
@@ -540,7 +534,11 @@ pub fn detect_path(workspace: &Path, path: &Path) -> Result<DetectReport> {
     let m = load_manifest(&workspace).unwrap_or_else(|_| WorkspaceManifest::single(&workspace));
     let existing_scope = relative_root.as_ref().and_then(|rel| {
         m.scopes.iter().find_map(|sc| {
-            if sc.roots.iter().any(|r| r == rel || rel.starts_with(&(r.clone() + "/"))) {
+            if sc
+                .roots
+                .iter()
+                .any(|r| r == rel || rel.starts_with(&(r.clone() + "/")))
+            {
                 Some(sc.id.clone())
             } else {
                 None
@@ -565,9 +563,7 @@ pub fn detect_path(workspace: &Path, path: &Path) -> Result<DetectReport> {
             "copy as SubBrain: rustbrain scopes import --from {} --as {suggested_id}",
             path.display()
         ));
-        tips.push(
-            "or move/clone under the workspace, then use --mount / attach".into(),
-        );
+        tips.push("or move/clone under the workspace, then use --mount / attach".into());
     }
     if has_nested_brain {
         tips.push(
@@ -641,7 +637,9 @@ fn read_package_name(member_dir: &Path) -> Option<String> {
 
 /// Apply Cargo members into manifest scopes (replaces prior cargo-workspace sources).
 pub fn apply_cargo_discovery(manifest: &mut WorkspaceManifest, members: &[CargoMember]) {
-    manifest.scopes.retain(|s| s.source != ScopeSource::CargoWorkspace);
+    manifest
+        .scopes
+        .retain(|s| s.source != ScopeSource::CargoWorkspace);
     for m in members {
         if m.id == manifest.main_id {
             continue;
@@ -744,7 +742,8 @@ pub fn add_scope(
 pub fn remove_scope_def(workspace: &Path, id: &str) -> Result<WorkspaceManifest> {
     let mut m = load_manifest(workspace)?;
     let before = m.scopes.len();
-    m.scopes.retain(|s| s.id != id && !s.aliases.iter().any(|a| a == id));
+    m.scopes
+        .retain(|s| s.id != id && !s.aliases.iter().any(|a| a == id));
     if m.scopes.len() == before {
         return Err(BrainError::other(format!("unknown scope {id:?}")));
     }
@@ -772,9 +771,7 @@ pub fn absorb_scope(workspace: &Path, db: &Database, id: &str) -> Result<AbsorbR
         .ok_or_else(|| BrainError::other(format!("unknown scope {id:?}")))?;
     let scope_id = sc.id.clone();
     let main = m.main_id.clone();
-    let mut stmt = db
-        .conn
-        .prepare("SELECT id FROM nodes WHERE scope = ?1")?;
+    let mut stmt = db.conn.prepare("SELECT id FROM nodes WHERE scope = ?1")?;
     let ids: Vec<String> = stmt
         .query_map([&scope_id], |row| row.get(0))?
         .filter_map(|r| r.ok())
@@ -809,9 +806,7 @@ pub fn absorb_all_to_main(workspace: &Path, db: &Database) -> Result<AbsorbAllRe
     let mut total = 0usize;
     let mut touched: Vec<String> = Vec::new();
     for id in &ids {
-        let mut stmt = db
-            .conn
-            .prepare("SELECT id FROM nodes WHERE scope = ?1")?;
+        let mut stmt = db.conn.prepare("SELECT id FROM nodes WHERE scope = ?1")?;
         for nid in stmt
             .query_map([id.as_str()], |row| row.get::<_, String>(0))?
             .flatten()
@@ -821,9 +816,7 @@ pub fn absorb_all_to_main(workspace: &Path, db: &Database) -> Result<AbsorbAllRe
         total += reassign_node_scopes(db, id, MAIN_SCOPE)?;
     }
     // Stray scopes not in manifest
-    let mut stmt = db
-        .conn
-        .prepare("SELECT id FROM nodes WHERE scope != ?1")?;
+    let mut stmt = db.conn.prepare("SELECT id FROM nodes WHERE scope != ?1")?;
     for nid in stmt
         .query_map([MAIN_SCOPE], |row| row.get::<_, String>(0))?
         .flatten()
@@ -872,9 +865,7 @@ pub fn reconcile_scopes(workspace: &Path, db: &Database) -> Result<ReconcileRepo
     let m = load_manifest(workspace)?;
     let mut updated = 0usize;
     let mut unchanged = 0usize;
-    let mut stmt = db.conn.prepare(
-        "SELECT id, file_path, scope FROM nodes",
-    )?;
+    let mut stmt = db.conn.prepare("SELECT id, file_path, scope FROM nodes")?;
     let rows: Vec<(String, Option<String>, String)> = stmt
         .query_map([], |row| {
             Ok((
@@ -988,13 +979,7 @@ pub fn attach_subbrain(
             "cannot attach workspace root as SubBrain — use MainBrain",
         ));
     }
-    add_scope(
-        workspace,
-        id,
-        &[root],
-        aliases,
-        ScopeSource::ExtraRoot,
-    )
+    add_scope(workspace, id, &[root], aliases, ScopeSource::ExtraRoot)
 }
 
 /// Report for absorb-all.
@@ -1178,7 +1163,7 @@ pub fn import_brain(
         add_scope(
             &target_workspace,
             &scope_id,
-            &[dest_rel.clone()],
+            std::slice::from_ref(&dest_rel),
             &[],
             ScopeSource::Imported,
         )?;
@@ -1199,6 +1184,7 @@ pub fn import_brain(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn copy_markdown_tree(
     source_root: &Path,
     dir: &Path,
@@ -1356,9 +1342,8 @@ fn rewrite_wikilink_inner(inner: &str, dest_prefix: &str) -> String {
         return inner.to_string();
     }
     // Path-like: contains / or looks like docs/...
-    let path_like = path_part.contains('/')
-        || path_part.starts_with("docs")
-        || path_part.ends_with(".md");
+    let path_like =
+        path_part.contains('/') || path_part.starts_with("docs") || path_part.ends_with(".md");
     if !path_like {
         return inner.to_string();
     }
@@ -1430,7 +1415,10 @@ pub fn format_scopes_text(
             sc.source.as_str()
         ));
         if !sc.aliases.is_empty() {
-            out.push_str(&format!("               aliases: {}\n", sc.aliases.join(", ")));
+            out.push_str(&format!(
+                "               aliases: {}\n",
+                sc.aliases.join(", ")
+            ));
         }
     }
     // Stray scopes in DB not in manifest
@@ -1480,7 +1468,10 @@ mod tests {
     #[test]
     fn sanitize_rejects_main() {
         assert!(sanitize_scope_id("main").is_err());
-        assert_eq!(sanitize_scope_id("RustBrain_Core").unwrap(), "rustbrain-core");
+        assert_eq!(
+            sanitize_scope_id("RustBrain_Core").unwrap(),
+            "rustbrain-core"
+        );
     }
 
     #[test]
@@ -1649,7 +1640,9 @@ edition = "2021"
         assert!(
             hits.iter().all(|h| h.node.scope == "core"),
             "strict core scope should not leak other scopes: {:?}",
-            hits.iter().map(|h| (&h.node.id, &h.node.scope)).collect::<Vec<_>>()
+            hits.iter()
+                .map(|h| (&h.node.id, &h.node.scope))
+                .collect::<Vec<_>>()
         );
 
         // Absorb core into main

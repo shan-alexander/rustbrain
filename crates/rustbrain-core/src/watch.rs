@@ -5,7 +5,7 @@
 //!
 //! Strategy: accumulate interesting paths (`.md` / `.rs` / `.canvas`), wait for
 //! a quiet period ([`WatchConfig::debounce`]), then run a full
-//! [`WorkspaceIndexer::index_workspace`] (content-hash skips unchanged files)
+//! [`WorkspaceIndexer::index_workspace`](crate::WorkspaceIndexer::index_workspace) (content-hash skips unchanged files)
 //! which also remaps `graph.mmap`.
 //!
 //! Paths under `.brain/`, `target/`, `.git/`, and entries matching

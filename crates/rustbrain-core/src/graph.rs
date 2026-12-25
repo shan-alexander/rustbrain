@@ -208,12 +208,11 @@ fn render_tree_level(
         let branch = if last { "└──" } else { "├──" };
         let cont = if last { "    " } else { "│   " };
         let arrow = if e.direction == "in" { "←" } else { "→" };
-        let path = e
-            .to
-            .file_path
-            .as_deref()
-            .map(|p| format!("  [{p}]"))
-            .unwrap_or_default();
+        let path =
+            e.to.file_path
+                .as_deref()
+                .map(|p| format!("  [{p}]"))
+                .unwrap_or_default();
         out.push_str(&format!(
             "{prefix}{branch}[{arrow} {} w={:.2}] {}  ({})  \"{}\"{path}\n",
             e.relation_type, e.weight, e.to.id, e.to.node_type, e.to.title
@@ -317,11 +316,7 @@ pub fn graph_stats(db: &Database) -> Result<GraphStats> {
             })
         })
         .collect();
-    hubs.sort_by(|a, b| {
-        b.degree
-            .cmp(&a.degree)
-            .then_with(|| a.id.cmp(&b.id))
-    });
+    hubs.sort_by(|a, b| b.degree.cmp(&a.degree).then_with(|| a.id.cmp(&b.id)));
     hubs.truncate(15);
 
     Ok(GraphStats {
@@ -338,7 +333,8 @@ pub fn neighborhood(db: &Database, target: &str, opts: &GraphOptions) -> Result<
     let root = resolve_graph_target(db, target)?;
     let all_edges = db.get_all_edges()?;
     let all_nodes = db.get_all_nodes()?;
-    let node_map: HashMap<String, Node> = all_nodes.into_iter().map(|n| (n.id.clone(), n)).collect();
+    let node_map: HashMap<String, Node> =
+        all_nodes.into_iter().map(|n| (n.id.clone(), n)).collect();
 
     let hops = opts.hops.max(1);
 
@@ -488,7 +484,10 @@ pub fn resolve_graph_target(db: &Database, target: &str) -> Result<Node> {
     // symbol: refs
     let sym_raw = raw
         .strip_prefix("symbol:")
-        .or_else(|| raw.strip_prefix("[[symbol:").and_then(|s| s.strip_suffix("]]")))
+        .or_else(|| {
+            raw.strip_prefix("[[symbol:")
+                .and_then(|s| s.strip_suffix("]]"))
+        })
         .unwrap_or(&raw);
     if raw.starts_with("symbol:") || raw.contains("::") {
         if let Some(sym) = parse_symbol_path(sym_raw) {
@@ -694,7 +693,10 @@ mod tests {
             assert!(!e.relation_type.starts_with("auto_"));
             assert_ne!(e.to.node_type, "symbol");
         }
-        assert!(nb.edges.iter().any(|e| e.to.id == "docs/concepts/logcompaction"));
+        assert!(nb
+            .edges
+            .iter()
+            .any(|e| e.to.id == "docs/concepts/logcompaction"));
         assert!(nb.edges.iter().any(|e| e.to.id == "docs/adr/0001-use-raft"));
     }
 
