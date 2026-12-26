@@ -634,8 +634,9 @@ fn harvest_readme(
     }
 
     let text = std::fs::read_to_string(&readme)?;
-    let body = extract_readme_sections(&text);
-    let title = first_h1(&text).unwrap_or_else(|| {
+    let text = crate::id::strip_byte_order_mark(&text);
+    let body = extract_readme_sections(text);
+    let title = first_h1(text).unwrap_or_else(|| {
         workspace
             .file_name()
             .and_then(|n| n.to_str())
@@ -1606,6 +1607,19 @@ mod tests {
         .unwrap();
         let agents = std::fs::read_to_string(dir.path().join("AGENTS.md")).unwrap();
         assert!(agents.contains("From workspace template"));
+    }
+
+    #[test]
+    fn readme_title_is_read_after_a_byte_order_mark() {
+        let dir = tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("README.md"),
+            "\u{feff}# Tidepool\n\nText.\n",
+        )
+        .unwrap();
+        harvest_readme(dir.path(), true, false, &mut Vec::new()).unwrap();
+        let goal = std::fs::read_to_string(dir.path().join("docs/goals/from-readme.md")).unwrap();
+        assert!(goal.contains("Project title: **Tidepool**"), "{goal}");
     }
 
     fn agents_skill_opts(

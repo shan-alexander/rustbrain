@@ -13,7 +13,9 @@
 use crate::error::{BrainError, Result};
 #[cfg(feature = "obsidian")]
 use crate::id::resolve_link_target;
-use crate::id::{content_hash, node_id_from_rel_path, rel_path_from_workspace};
+use crate::id::{
+    content_hash, node_id_from_rel_path, rel_path_from_workspace, strip_byte_order_mark,
+};
 use crate::ignore::IgnoreSet;
 use crate::storage::Database;
 use crate::types::{Edge, Node, NodeType, SyncStats};
@@ -240,8 +242,14 @@ impl WorkspaceIndexer {
         }
 
         let raw_bytes = std::fs::read(file_path)?;
-        let hash = content_hash(&raw_bytes);
+        // Hashed without the mark too, so notes indexed with it are read again once.
+        let hash = content_hash(
+            raw_bytes
+                .strip_prefix(b"\xEF\xBB\xBF")
+                .unwrap_or(&raw_bytes),
+        );
         let content = String::from_utf8_lossy(&raw_bytes);
+        let content = strip_byte_order_mark(&content);
 
         let rel = rel_path_from_workspace(&self.workspace, file_path);
         let rel_str = rel.to_string_lossy().replace('\\', "/");
@@ -260,7 +268,7 @@ impl WorkspaceIndexer {
         if self.scopes.is_multi() {
             #[cfg(feature = "obsidian")]
             {
-                let (fm_early, _) = crate::obsidian::parse_frontmatter(&content);
+                let (fm_early, _) = crate::obsidian::parse_frontmatter(content);
                 if let Some(fm) = fm_early.as_ref() {
                     if let Some(s) = fm
                         .extra
@@ -297,9 +305,9 @@ impl WorkspaceIndexer {
         }
 
         #[cfg(feature = "obsidian")]
-        let (frontmatter, body) = crate::obsidian::parse_frontmatter(&content);
+        let (frontmatter, body) = crate::obsidian::parse_frontmatter(content);
         #[cfg(not(feature = "obsidian"))]
-        let body: &str = content.as_ref();
+        let body: &str = content;
 
         let title = resolve_title(
             #[cfg(feature = "obsidian")]
@@ -1370,6 +1378,64 @@ impl StorageEngine {
             "hits={:?}",
             hits.iter().map(|h| &h.node.id).collect::<Vec<_>>()
         );
+    }
+
+    /// Windows editors start UTF-8 files with a byte order mark.
+    #[test]
+    fn byte_order_mark_does_not_change_what_is_indexed() {
+        let dir = tempdir().unwrap();
+        let bom = |rel: &str, text: &str| write(dir.path(), rel, &format!("\u{feff}{text}"));
+        bom(
+            "docs/store.md",
+            "---\nnode_type: adr\naliases: [Storage Decision]\n---\n# Use SQLite\nLocal.\n",
+        );
+        // The later "# " line used to become the title.
+        bom("docs/setup.md", "# Setup\n\n~~~sh\n# install it\n~~~\n");
+        write(
+            dir.path(),
+            "docs/other.md",
+            "# Other\n[[Storage Decision]]\n",
+        );
+        let ix = indexer_at(dir.path());
+        ix.index_workspace().unwrap();
+
+        let db = ix.database();
+        let setup = db.get_node("docs/setup").unwrap().unwrap();
+        assert_eq!(setup.title, "Setup");
+        assert_eq!(setup.summary.as_deref(), Some("Setup"));
+        #[cfg(feature = "obsidian")]
+        {
+            let store = db.get_node("docs/store").unwrap().unwrap();
+            assert_eq!(store.node_type, NodeType::Adr);
+            assert_eq!(store.summary.as_deref(), Some("Use SQLite"));
+            let links = db.get_all_edges().unwrap();
+            assert!(links
+                .iter()
+                .any(|e| e.source_id == "docs/other" && e.target_id == "docs/store"));
+        }
+    }
+
+    /// A brain synced before the mark was handled holds the hash of the raw bytes.
+    #[test]
+    fn note_indexed_with_its_byte_order_mark_is_indexed_again() {
+        let dir = tempdir().unwrap();
+        let text = "\u{feff}# Setup\nSteps.\n";
+        write(dir.path(), "docs/setup.md", text);
+        let ix = indexer_at(dir.path());
+        ix.index_workspace().unwrap();
+        ix.database()
+            .conn
+            .execute(
+                "UPDATE nodes SET title = 'setup', content_hash = ?1 WHERE id = 'docs/setup'",
+                [content_hash(text.as_bytes())],
+            )
+            .unwrap();
+
+        ix.index_workspace().unwrap();
+        let node = ix.database().get_node("docs/setup").unwrap().unwrap();
+        assert_eq!(node.title, "Setup");
+        let stats = ix.index_workspace().unwrap();
+        assert_eq!(stats.nodes_skipped_unchanged, 1, "{stats:?}");
     }
 
     fn write(root: &Path, rel: &str, text: &str) {

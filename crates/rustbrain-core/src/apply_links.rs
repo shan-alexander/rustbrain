@@ -1879,7 +1879,7 @@ fn build_unlinkable_mask(content: &str) -> Vec<u8> {
 }
 
 fn frontmatter_body_start(content: &str) -> Option<usize> {
-    let trimmed = content.trim_start();
+    let trimmed = crate::id::strip_byte_order_mark(content).trim_start();
     let trim_off = content.len() - trimmed.len();
     if !trimmed.starts_with("---") {
         return None;
@@ -2216,6 +2216,37 @@ mod tests {
                 || report.suggest_planned + report.auto_planned > 0,
             "body={body} report={:?}",
             report.edits
+        );
+    }
+
+    /// A note saved with a byte order mark still has frontmatter that must stay as written.
+    #[test]
+    fn discover_leaves_frontmatter_alone_after_a_byte_order_mark() {
+        let (_dir, db, ws) = setup();
+        let path = ws.join("docs/concepts/logcompaction.md");
+        let head = "\u{feff}---\nnode_type: concept\nsummary: How Raft trims its log\n---\n";
+        fs::write(
+            &path,
+            format!("{head}# Log Compaction\n\nRaft is related here.\n"),
+        )
+        .unwrap();
+        apply_links(
+            &ws,
+            &db,
+            &ApplyOptions {
+                write: true,
+                dry_run: false,
+                discover: true,
+                sync_after: false,
+                ..ApplyOptions::default()
+            },
+        )
+        .unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.starts_with(head), "{text}");
+        assert!(
+            text.contains("[[docs/concepts/raft|Raft]] is related"),
+            "{text}"
         );
     }
 

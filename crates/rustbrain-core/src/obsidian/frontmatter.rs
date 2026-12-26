@@ -22,9 +22,11 @@ pub struct Frontmatter {
 
 /// Parse a YAML frontmatter block from a markdown header (`--- ... ---`).
 ///
+/// A leading byte order mark is ignored.
+///
 /// On malformed YAML, returns `(None, original markdown)` without panicking.
 pub fn parse_frontmatter(markdown: &str) -> (Option<Frontmatter>, &str) {
-    let trimmed = markdown.trim_start();
+    let trimmed = crate::id::strip_byte_order_mark(markdown).trim_start();
     if !trimmed.starts_with("---") {
         return (None, markdown);
     }
@@ -60,6 +62,14 @@ mod tests {
         assert_eq!(fm.node_type.as_deref(), Some("concept"));
         assert_eq!(fm.aliases, vec!["Raft"]);
         assert!(body.starts_with("# Raft Consensus"));
+    }
+
+    #[test]
+    fn byte_order_mark_does_not_hide_the_block() {
+        let (fm, body) =
+            parse_frontmatter("\u{feff}---\r\nnode_type: adr\r\n---\r\n# Use Raft\r\n");
+        assert_eq!(fm.unwrap().node_type.as_deref(), Some("adr"));
+        assert_eq!(body.trim(), "# Use Raft");
     }
 
     #[test]
