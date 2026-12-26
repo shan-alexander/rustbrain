@@ -122,6 +122,33 @@ fn bootstrap_doctor_note_query_filters() {
 }
 
 #[test]
+fn note_new_keeps_its_type_when_a_tag_is_yaml_syntax() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let run = |args: &[&str]| {
+        cargo_bin_cmd!("rustbrain")
+            .current_dir(root)
+            .args(args)
+            .assert()
+            .success()
+    };
+    run(&["init", "."]);
+    run(&[
+        "note",
+        "new",
+        "--type",
+        "adr",
+        "--title",
+        "Senders",
+        "--tags",
+        "!Send,threads",
+        "--aliases",
+        "'static",
+    ]);
+    run(&["query", "Senders"]).stdout(predicate::str::contains("[adr] Senders"));
+}
+
+#[test]
 fn sync_drops_deleted_notes_and_keeps_imported_ones() {
     let shared = tempdir().unwrap();
     fs::create_dir_all(shared.path().join("docs")).unwrap();
