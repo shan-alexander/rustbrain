@@ -117,9 +117,8 @@ pub fn resolve_link_target(
     let mut matches: Vec<&String> = ids
         .iter()
         .filter(|id| {
-            id.as_str() == key
-                || id.ends_with(&format!("/{key}"))
-                || id.rsplit('/').next() == Some(key.as_str())
+            id.strip_suffix(key.as_str())
+                .is_some_and(|parent| parent.is_empty() || parent.ends_with('/'))
         })
         .collect();
     matches.sort();
