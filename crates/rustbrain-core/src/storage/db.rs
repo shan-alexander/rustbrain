@@ -786,14 +786,9 @@ impl Database {
         let mut resolved = 0usize;
         for (source_id, raw_target, relation_type, created_at) in &pending {
             let target_id = if let Some(sym_path) = raw_target.strip_prefix("symbol:") {
-                crate::symbols::parse_symbol_path(sym_path)
-                    .and_then(|s| crate::symbols::resolve_symbol_ref(&s, &symbol_ids))
-                    .or_else(|| {
-                        // bare name via aliases/titles
-                        crate::symbols::parse_symbol_path(sym_path).and_then(|s| {
-                            crate::id::resolve_link_target(&s.symbol_name, &ids, &aliases, &titles)
-                        })
-                    })
+                crate::symbols::resolve_symbol_link(sym_path, &symbol_ids, |name| {
+                    crate::id::resolve_link_target(name, &ids, &aliases, &titles)
+                })
             } else {
                 // Links from rustdoc are stored with their brackets.
                 let name = raw_target

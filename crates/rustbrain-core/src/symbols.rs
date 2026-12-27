@@ -168,11 +168,49 @@ pub fn resolve_symbol_ref(
     sym: &SymbolRef,
     symbol_ids: &std::collections::HashSet<String>,
 ) -> Option<String> {
+    match find_symbol_ref(sym, symbol_ids) {
+        SymbolLookup::One(id) => Some(id),
+        SymbolLookup::None | SymbolLookup::Ambiguous => None,
+    }
+}
+
+/// Outcome of matching a symbol ref against the indexed symbol ids.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SymbolLookup {
+    /// Exactly one symbol matches.
+    One(String),
+    /// No symbol matches.
+    None,
+    /// Several symbols match, so picking one would be a guess.
+    Ambiguous,
+}
+
+/// Match a symbol ref against known symbol node ids.
+///
+/// Same rules as [`resolve_symbol_ref`], but tells "no match" apart from
+/// "several matches".
+pub(crate) fn find_symbol_ref(
+    sym: &SymbolRef,
+    symbol_ids: &std::collections::HashSet<String>,
+) -> SymbolLookup {
     // Direct constructed id attempts
     if let (Some(c), Some(m)) = (&sym.crate_name, &sym.module_path) {
         let id = symbol_node_id(c, m, &sym.symbol_name);
         if symbol_ids.contains(&id) {
-            return Some(id);
+            return SymbolLookup::One(id);
+        }
+        // A method ref such as crate::module::Type::method is stored as
+        // symbol/crate/module/Type::method, not symbol/crate/module.Type/method.
+        if let Some((parent, ty)) = m.rsplit_once("::") {
+            let id = symbol_node_id(c, parent, &format!("{ty}::{}", sym.symbol_name));
+            if symbol_ids.contains(&id) {
+                return SymbolLookup::One(id);
+            }
+        } else {
+            let id = symbol_node_id(c, "crate", &format!("{m}::{}", sym.symbol_name));
+            if symbol_ids.contains(&id) {
+                return SymbolLookup::One(id);
+            }
         }
     }
 
@@ -189,7 +227,10 @@ pub fn resolve_symbol_ref(
 
     if let Some(m) = &sym.module_path {
         let m_norm = m.replace("::", ".");
-        hits.retain(|id| id.contains(&m_norm) || id.contains(m));
+        // Module segments are joined with '.', and an impl method follows its
+        // module after '/': belief::OneCell is belief/OneCell::revise.
+        let m_slash = m.replace("::", "/");
+        hits.retain(|id| id.contains(&m_norm) || id.contains(m) || id.contains(&m_slash));
     }
     if let Some(c) = &sym.crate_name {
         hits.retain(|id| id.contains(&format!("symbol/{c}/")) || id.contains(c));
@@ -203,10 +244,38 @@ pub fn resolve_symbol_ref(
 
     hits.sort();
     hits.dedup();
-    if hits.len() == 1 {
-        Some(hits[0].clone())
-    } else {
-        None
+    match hits.len() {
+        0 => SymbolLookup::None,
+        1 => SymbolLookup::One(hits[0].clone()),
+        _ => SymbolLookup::Ambiguous,
+    }
+}
+
+/// Resolve a symbol reference written in a note.
+///
+/// - A qualified ref (`Type::method`, `module::Name`, `crate::module::Name`) uses
+///   only the symbol ids. It never falls back to its bare last name, which would
+///   ignore the qualifier and could land on a different item.
+/// - A bare name uses the symbol ids. When several symbols share it, the ref
+///   stays unresolved instead of going to whichever symbol last claimed the
+///   alias. Only a bare name that matches no symbol falls back to aliases and
+///   titles, through `bare_fallback`.
+pub(crate) fn resolve_symbol_link(
+    raw_path: &str,
+    symbol_ids: &std::collections::HashSet<String>,
+    mut bare_fallback: impl FnMut(&str) -> Option<String>,
+) -> Option<String> {
+    let sym = parse_symbol_path(raw_path)?;
+    match find_symbol_ref(&sym, symbol_ids) {
+        SymbolLookup::One(id) => Some(id),
+        SymbolLookup::Ambiguous => Option::None,
+        SymbolLookup::None => {
+            if sym.module_path.is_some() {
+                Option::None
+            } else {
+                bare_fallback(&sym.symbol_name)
+            }
+        }
     }
 }
 
@@ -270,6 +339,32 @@ mod tests {
         // Two items share the exact name.
         assert_eq!(resolve("Key"), None);
         assert_eq!(resolve("bug::Key").as_deref(), Some("symbol/demo/bug/Key"));
+    }
+
+    #[test]
+    fn full_path_method_refs_find_the_method() {
+        let ids: HashSet<String> = [
+            "symbol/demo-core/belief/OneCell::revise",
+            "symbol/demo-core/belief/revise",
+            "symbol/demo-core/tests.session/Store::revise",
+            "symbol/demo-core/crate/Engine::open",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let resolve = |raw| resolve_symbol_ref(&parse_symbol_path(raw).unwrap(), &ids);
+        assert_eq!(
+            resolve("demo-core::belief::OneCell::revise").as_deref(),
+            Some("symbol/demo-core/belief/OneCell::revise")
+        );
+        assert_eq!(
+            resolve("demo-core::belief::revise").as_deref(),
+            Some("symbol/demo-core/belief/revise")
+        );
+        assert_eq!(
+            resolve("demo-core::Engine::open").as_deref(),
+            Some("symbol/demo-core/crate/Engine::open")
+        );
     }
 
     #[test]

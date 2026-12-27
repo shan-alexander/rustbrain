@@ -1066,10 +1066,6 @@ fn resolve_symbol_against_conn(
     conn: &rusqlite::Connection,
     raw_path: &str,
 ) -> Result<Option<String>> {
-    let Some(sym) = crate::symbols::parse_symbol_path(raw_path) else {
-        return Ok(None);
-    };
-
     // Collect all symbol node ids (type=symbol).
     let mut stmt = conn.prepare("SELECT id FROM nodes WHERE node_type = 'symbol'")?;
     let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
@@ -1078,12 +1074,18 @@ fn resolve_symbol_against_conn(
         ids.insert(r?);
     }
 
-    if let Some(id) = crate::symbols::resolve_symbol_ref(&sym, &ids) {
-        return Ok(Some(id));
-    }
-
-    // Fall back to alias / title resolution for the bare name.
-    resolve_against_conn(conn, &sym.symbol_name)
+    let mut fallback: Result<Option<String>> = Ok(None);
+    let resolved = crate::symbols::resolve_symbol_link(raw_path, &ids, |name| {
+        match resolve_against_conn(conn, name) {
+            Ok(v) => v,
+            Err(e) => {
+                fallback = Err(e);
+                None
+            }
+        }
+    });
+    fallback?;
+    Ok(resolved)
 }
 
 /// Match a trimmed, lowercase link target that is a full node id or an alias.
@@ -1935,7 +1937,7 @@ impl StorageEngine {
 
     #[cfg(all(feature = "ast", feature = "obsidian"))]
     #[test]
-    fn symbol_refs_to_a_shared_name_all_get_the_same_target() {
+    fn symbol_refs_to_a_shared_qualified_name_stay_pending() {
         let dir = tempdir().unwrap();
         for side in ["alpha", "beta"] {
             write(
@@ -1958,10 +1960,82 @@ impl StorageEngine {
         }
         let ix = indexer_at(dir.path());
         ix.index_workspace().unwrap();
-        let links = links(&ix);
-        assert_eq!(links.len(), 40);
-        let targets: BTreeSet<&String> = links.iter().map(|(_, to, _)| to).collect();
-        assert_eq!(targets.len(), 1, "{targets:?}");
+        // `log::compact` fits one function in each crate, so no link guesses one.
+        assert_eq!(links(&ix), []);
+        assert_eq!(ix.database().count_pending_links().unwrap(), 40);
+    }
+
+    #[cfg(all(feature = "ast", feature = "obsidian"))]
+    #[test]
+    fn method_refs_with_a_full_path_link_to_the_method() {
+        // The generated module map writes impl methods as crate::module::Type::method.
+        let dir = tempdir().unwrap();
+        write(
+            dir.path(),
+            "Cargo.toml",
+            "[package]\nname = \"demo-core\"\n",
+        );
+        write(
+            dir.path(),
+            "src/belief.rs",
+            "pub struct OneCell;\nimpl OneCell {\n    pub fn revise(&self) {}\n}\npub fn revise() {}\n",
+        );
+        write(
+            dir.path(),
+            "tests/session.rs",
+            "pub struct Store;\nimpl Store {\n    pub fn revise(&self) {}\n}\n",
+        );
+        write(
+            dir.path(),
+            "docs/map.md",
+            "# Map\n- symbol:demo-core::belief::OneCell::revise\n- symbol:demo-core::belief::revise\n",
+        );
+        let ix = indexer_at(dir.path());
+        ix.index_workspace().unwrap();
+        let got: Vec<String> = links(&ix)
+            .into_iter()
+            .filter(|(from, _, _)| from == "docs/map")
+            .map(|(_, to, _)| to)
+            .collect();
+        assert_eq!(
+            got,
+            [
+                "symbol/demo-core/belief/OneCell::revise",
+                "symbol/demo-core/belief/revise"
+            ]
+        );
+    }
+
+    #[cfg(all(feature = "ast", feature = "obsidian"))]
+    #[test]
+    fn bare_symbol_ref_shared_by_several_items_stays_pending() {
+        let dir = tempdir().unwrap();
+        write(
+            dir.path(),
+            "Cargo.toml",
+            "[package]\nname = \"demo-core\"\n",
+        );
+        write(dir.path(), "src/kernel.rs", "pub struct Key;\n");
+        write(dir.path(), "tests/session.rs", "pub struct Key;\n");
+        write(dir.path(), "src/only.rs", "pub struct Unique;\n");
+        write(
+            dir.path(),
+            "docs/note.md",
+            "# Note\nSee symbol:Key and symbol:Unique.\n",
+        );
+        let ix = indexer_at(dir.path());
+        ix.index_workspace().unwrap();
+        let got: Vec<String> = links(&ix)
+            .into_iter()
+            .filter(|(from, _, _)| from == "docs/note")
+            .map(|(_, to, _)| to)
+            .collect();
+        assert_eq!(got, ["symbol/demo-core/only/Unique"]);
+        assert_eq!(ix.database().count_pending_links().unwrap(), 1);
+
+        // A second sync keeps it pending instead of picking the alias owner.
+        ix.index_workspace().unwrap();
+        assert_eq!(ix.database().count_pending_links().unwrap(), 1);
     }
 
     #[cfg(feature = "obsidian")]
