@@ -64,6 +64,17 @@ impl SearchGaps {
     }
 }
 
+/// When to match a note's links against the other notes.
+#[derive(Clone, Copy)]
+enum LinkTiming {
+    /// Match every link now, against the nodes that exist so far.
+    Now,
+    /// Match only exact ids and aliases now and leave the rest pending. Partial
+    /// paths and symbol refs have to be compared with every node, so a walk
+    /// matches them once at the end, when all nodes exist.
+    AfterWalk,
+}
+
 impl WorkspaceIndexer {
     /// Create an indexer for `workspace` writing into `db`.
     ///
@@ -205,7 +216,9 @@ impl WorkspaceIndexer {
         for rel in sources {
             let path = self.workspace.join(rel);
             match path.extension().and_then(|e| e.to_str()) {
-                Some("md") => self.index_markdown_file(&path, &mut scratch),
+                Some("md") => self
+                    .index_markdown_node(&path, &log.gaps, LinkTiming::AfterWalk, &mut scratch)
+                    .map(|_| ()),
                 #[cfg(feature = "ast")]
                 Some("rs") => self
                     .index_rust_file(&path, ast_parser, &log.gaps, &mut scratch)
@@ -242,7 +255,7 @@ impl WorkspaceIndexer {
     /// Index a single Markdown note (transactional, content-hash aware).
     pub fn index_markdown_file(&self, file_path: &Path, stats: &mut SyncStats) -> Result<()> {
         let gaps = SearchGaps::read(&self.db)?;
-        self.index_markdown_node(file_path, &gaps, stats)
+        self.index_markdown_node(file_path, &gaps, LinkTiming::Now, stats)
             .map(|_| ())
     }
 
@@ -254,6 +267,7 @@ impl WorkspaceIndexer {
         &self,
         file_path: &Path,
         gaps: &SearchGaps,
+        timing: LinkTiming,
         stats: &mut SyncStats,
     ) -> Result<Option<String>> {
         if !file_path.exists() || file_path.extension().and_then(|e| e.to_str()) != Some("md") {
@@ -549,10 +563,15 @@ impl WorkspaceIndexer {
             self.db.clear_pending_links_for_on(conn, &node_id)?;
 
             for (raw_target, rel_type) in &links_for_tx {
-                let resolved = if let Some(sym_path) = raw_target.strip_prefix("symbol:") {
-                    resolve_symbol_against_conn(conn, sym_path)?
-                } else {
-                    resolve_against_conn(conn, raw_target)?
+                let resolved = match (raw_target.strip_prefix("symbol:"), timing) {
+                    (Some(_), LinkTiming::AfterWalk) => None,
+                    (Some(sym_path), LinkTiming::Now) => {
+                        resolve_symbol_against_conn(conn, sym_path)?
+                    }
+                    (None, LinkTiming::AfterWalk) => {
+                        resolve_exact_against_conn(conn, &raw_target.trim().to_lowercase())?
+                    }
+                    (None, LinkTiming::Now) => resolve_against_conn(conn, raw_target)?,
                 };
 
                 if let Some(target_id) = resolved {
@@ -676,7 +695,7 @@ impl WorkspaceIndexer {
                 let ext = path.extension().and_then(|e| e.to_str());
                 let result = match ext {
                     Some("md") => self
-                        .index_markdown_node(&path, &log.gaps, stats)
+                        .index_markdown_node(&path, &log.gaps, LinkTiming::AfterWalk, stats)
                         .map(|id| log.live_ids.extend(id)),
                     #[cfg(feature = "obsidian")]
                     Some("canvas") => self
@@ -822,7 +841,8 @@ impl WorkspaceIndexer {
     /// Parse `[[WikiLinks]]` in rustdoc (`///` / `//!` / `/**`) and edge symbol → note.
     ///
     /// Relation type: `doc_links` (code documents/references a brain node).
-    /// Unresolved targets become pending links (resolved on later syncs).
+    /// Exact ids and aliases are linked here. Other targets become pending links,
+    /// which the end of the walk resolves (see [`LinkTiming::AfterWalk`]).
     #[cfg(feature = "ast")]
     fn link_symbol_doc_wikis(
         &self,
@@ -859,7 +879,7 @@ impl WorkspaceIndexer {
                     if target.starts_with("symbol:") {
                         continue;
                     }
-                    let resolved = resolve_against_conn(conn, target)?;
+                    let resolved = resolve_exact_against_conn(conn, &target.to_lowercase())?;
                     if let Some(target_id) = resolved {
                         if target_id == symbol_node_id {
                             continue;
@@ -1066,16 +1086,13 @@ fn resolve_symbol_against_conn(
     resolve_against_conn(conn, &sym.symbol_name)
 }
 
-/// Resolve a link target using the live connection (aliases + ids + titles).
-fn resolve_against_conn(conn: &rusqlite::Connection, raw: &str) -> Result<Option<String>> {
-    let key = raw.trim().to_lowercase();
-    if key.is_empty() {
-        return Ok(None);
-    }
-
+/// Match a trimmed, lowercase link target that is a full node id or an alias.
+///
+/// Both lookups use an index, so the cost does not grow with the workspace.
+fn resolve_exact_against_conn(conn: &rusqlite::Connection, key: &str) -> Result<Option<String>> {
     // Exact id
     let exact: Option<String> = conn
-        .query_row("SELECT id FROM nodes WHERE id = ?1", [&key], |row| {
+        .query_row("SELECT id FROM nodes WHERE id = ?1", [key], |row| {
             row.get(0)
         })
         .optional_compat()?;
@@ -1084,15 +1101,26 @@ fn resolve_against_conn(conn: &rusqlite::Connection, raw: &str) -> Result<Option
     }
 
     // Alias
-    let by_alias: Option<String> = conn
-        .query_row(
-            "SELECT node_id FROM node_aliases WHERE alias = ?1",
-            [&key],
-            |row| row.get(0),
-        )
-        .optional_compat()?;
-    if by_alias.is_some() {
-        return Ok(by_alias);
+    conn.query_row(
+        "SELECT node_id FROM node_aliases WHERE alias = ?1",
+        [key],
+        |row| row.get(0),
+    )
+    .optional_compat()
+}
+
+/// Resolve a link target using the live connection (aliases + ids + titles).
+///
+/// Reads every node when the target is neither an id nor an alias.
+fn resolve_against_conn(conn: &rusqlite::Connection, raw: &str) -> Result<Option<String>> {
+    let key = raw.trim().to_lowercase();
+    if key.is_empty() {
+        return Ok(None);
+    }
+
+    let exact = resolve_exact_against_conn(conn, &key)?;
+    if exact.is_some() {
+        return Ok(exact);
     }
 
     // Title (case-insensitive) — may be ambiguous; take if unique
@@ -1831,5 +1859,123 @@ impl StorageEngine {
         assert_eq!(ix.database().search_fts("quorum").unwrap().len(), 1);
         let again = ix.index_workspace().unwrap();
         assert_eq!(again.nodes_skipped_unchanged, 1);
+    }
+
+    /// (source, target, relation) of every edge, sorted.
+    #[cfg(feature = "obsidian")]
+    fn links(ix: &WorkspaceIndexer) -> Vec<(String, String, String)> {
+        let mut links: Vec<_> = ix
+            .database()
+            .get_all_edges()
+            .unwrap()
+            .into_iter()
+            .map(|e| (e.source_id, e.target_id, e.relation_type))
+            .collect();
+        links.sort();
+        links
+    }
+
+    #[cfg(all(feature = "ast", feature = "obsidian"))]
+    #[test]
+    fn first_sync_links_rustdoc_to_notes_walked_later() {
+        // Each crate documents a note that sits in the other crate, so one of
+        // the two is indexed before its note, whatever order the disk lists.
+        let dir = tempdir().unwrap();
+        for (own, other) in [("alpha", "beta"), ("beta", "alpha")] {
+            write(
+                dir.path(),
+                &format!("{own}/src/lib.rs"),
+                &format!("/// See [[{other}-design]].\npub fn {own}_run() {{}}\n"),
+            );
+            write(
+                dir.path(),
+                &format!("{own}/docs/{own}-design.md"),
+                "# Design\nText.\n",
+            );
+        }
+        let ix = indexer_at(dir.path());
+        let stats = ix.index_workspace().unwrap();
+        assert_eq!(stats.edges_pending, 0);
+        let first = links(&ix);
+        assert_eq!(first.len(), 2, "{first:?}");
+        assert!(first.iter().all(|(_, _, relation)| relation == "doc_links"));
+
+        ix.index_workspace().unwrap();
+        assert_eq!(links(&ix), first);
+    }
+
+    #[cfg(feature = "obsidian")]
+    #[test]
+    fn ambiguous_short_link_stays_pending_in_any_walk_order() {
+        // Two notes end in "concepts/raft". The links must not go to whichever
+        // of them happened to be indexed first.
+        let dir = tempdir().unwrap();
+        for side in ["alpha", "beta"] {
+            write(dir.path(), &format!("{side}/concepts/raft.md"), "# Raft\n");
+            for n in 0..20 {
+                write(
+                    dir.path(),
+                    &format!("{side}/log/entry-{n}.md"),
+                    &format!("# Entry {side} {n}\nSee [[concepts/raft]].\n"),
+                );
+            }
+        }
+        let ix = indexer_at(dir.path());
+        let stats = ix.index_workspace().unwrap();
+        assert_eq!(links(&ix), []);
+        assert_eq!(stats.edges_pending, 40);
+
+        // Once only one is left, the name is clear.
+        std::fs::remove_file(dir.path().join("beta/concepts/raft.md")).unwrap();
+        ix.index_workspace().unwrap();
+        let after = links(&ix);
+        assert_eq!(after.len(), 40);
+        assert!(after.iter().all(|(_, to, _)| to == "alpha/concepts/raft"));
+    }
+
+    #[cfg(all(feature = "ast", feature = "obsidian"))]
+    #[test]
+    fn symbol_refs_to_a_shared_name_all_get_the_same_target() {
+        let dir = tempdir().unwrap();
+        for side in ["alpha", "beta"] {
+            write(
+                dir.path(),
+                &format!("{side}/Cargo.toml"),
+                &format!("[package]\nname = \"{side}\"\n"),
+            );
+            write(
+                dir.path(),
+                &format!("{side}/src/log.rs"),
+                "pub fn compact() {}\n",
+            );
+            for n in 0..20 {
+                write(
+                    dir.path(),
+                    &format!("{side}/docs/entry-{n}.md"),
+                    &format!("# Entry {side} {n}\nSee symbol:log::compact here.\n"),
+                );
+            }
+        }
+        let ix = indexer_at(dir.path());
+        ix.index_workspace().unwrap();
+        let links = links(&ix);
+        assert_eq!(links.len(), 40);
+        let targets: BTreeSet<&String> = links.iter().map(|(_, to, _)| to).collect();
+        assert_eq!(targets.len(), 1, "{targets:?}");
+    }
+
+    #[cfg(feature = "obsidian")]
+    #[test]
+    fn single_file_index_still_links_short_names_at_once() {
+        let dir = tempdir().unwrap();
+        write(dir.path(), "docs/concepts/raft.md", "# Raft\n");
+        write(dir.path(), "docs/log.md", "# Log\nSee [[concepts/raft]].\n");
+        let ix = indexer_at(dir.path());
+        let mut stats = SyncStats::default();
+        for note in ["docs/concepts/raft.md", "docs/log.md"] {
+            ix.index_markdown_file(&dir.path().join(note), &mut stats)
+                .unwrap();
+        }
+        assert_eq!((stats.edges_created, stats.edges_pending), (1, 0));
     }
 }
