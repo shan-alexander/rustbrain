@@ -14,6 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Notes with an empty or single-value `tags:` or `aliases:` (`tags:`, `tags: raft`) keep their
+  frontmatter. One such field used to drop the whole block, so the note lost its type, title, status,
+  scope and aliases. Notes indexed before this fix are corrected the next time they are edited.
 - `scopes import` no longer garbles non-ASCII text (accents, dashes, CJK, emoji) in copied notes.
   Source notes were never modified; re-run the import with `--force` to replace damaged copies.
 - `sync` now removes notes and symbols whose file was deleted, renamed or newly ignored. Links to
