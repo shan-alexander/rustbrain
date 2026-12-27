@@ -167,7 +167,7 @@ pub fn create_note(workspace: &Path, opts: &NoteNewOptions) -> Result<NoteCreate
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(|s| format!("scope: {s}\n"))
+        .map(|s| format!("scope: {}\n", yaml_text(s)))
         .unwrap_or_default();
 
     let content = format!(
@@ -312,21 +312,44 @@ const CHANGELOG_NOTE_TEMPLATE: &str = r#"
 "#;
 
 fn format_yaml_list(items: &[String]) -> String {
-    if items.is_empty() {
-        return "[]".into();
-    }
     let inner = items
         .iter()
-        .map(|t| {
-            if t.chars().any(|c| c.is_whitespace() || c == ':' || c == '#') {
-                format!("\"{}\"", t.replace('"', "\\\""))
-            } else {
-                t.clone()
-            }
-        })
+        .map(|item| yaml_text(item))
         .collect::<Vec<_>>()
         .join(", ");
     format!("[{inner}]")
+}
+
+/// Write `text` as a YAML scalar that reads back as the same string.
+///
+/// Ordinary words stay bare. Anything YAML could read as a number, a null, a
+/// boolean, or syntax (`!Send`, `'static`, `&str`, `[u8]`) is double-quoted: one
+/// bad scalar makes the whole frontmatter block unreadable.
+fn yaml_text(text: &str) -> String {
+    const RESERVED: [&str; 9] = ["null", "true", "false", "yes", "no", "on", "off", "y", "n"];
+    let bare = text.starts_with(char::is_alphabetic)
+        && text
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | '/' | '+'))
+        && !RESERVED.iter().any(|word| text.eq_ignore_ascii_case(word));
+    if bare {
+        return text.to_owned();
+    }
+
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '"' | '\\' => out.extend(['\\', c]),
+            // Line breaks, and characters YAML does not allow unescaped.
+            c if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}' | '\u{feff}') => {
+                out.push_str(&format!("\\u{:04X}", c as u32));
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }
 
 #[cfg(test)]
@@ -452,5 +475,84 @@ mod tests {
         };
         create_note(dir.path(), &opts).unwrap();
         assert!(create_note(dir.path(), &opts).is_err());
+    }
+
+    #[cfg(feature = "obsidian")]
+    #[test]
+    fn frontmatter_text_reads_back_unchanged() {
+        // YAML gives most of these a meaning of their own when they are bare.
+        let words = [
+            "raft",
+            "crates/core",
+            "c++",
+            "Vec<T>",
+            "'static",
+            "&str",
+            "!Send",
+            "*const",
+            "@team",
+            "[u8]",
+            "{}",
+            "%lang",
+            "`Arc`",
+            "|x|",
+            ">",
+            "-",
+            "?",
+            ",",
+            "a, b",
+            "null",
+            "~",
+            "true",
+            "No",
+            "2024",
+            "1.10",
+            "",
+            " padded ",
+            "a: b",
+            "x #y",
+            "C:\\src",
+            "C:\\my src",
+            "say \"hi\"",
+            "caf\u{e9}",
+            "line\n---\nbreak",
+            "tab\t",
+            "\u{7f}\u{85}\u{2028}\u{feff}",
+        ];
+        let dir = tempdir().unwrap();
+        for word in words {
+            let created = create_note(
+                dir.path(),
+                &NoteNewOptions {
+                    node_type: NodeType::Adr,
+                    title: "Any".into(),
+                    note: Some("Body.".into()),
+                    tags: vec![word.into(), "last".into()],
+                    aliases: vec![word.into()],
+                    dir: Some("docs".into()),
+                    force: true,
+                    scope: Some("2024".into()),
+                },
+            )
+            .unwrap();
+            let text = std::fs::read_to_string(&created.path).unwrap();
+            let (fm, body) = crate::obsidian::parse_frontmatter(&text);
+            let fm = fm.unwrap_or_else(|| panic!("{word:?}: unreadable frontmatter\n{text}"));
+            assert_eq!(fm.tags, [word, "last"], "{text}");
+            assert_eq!(fm.aliases, [word], "{text}");
+            assert_eq!(fm.node_type.as_deref(), Some("adr"), "{text}");
+            // A bare 2024 is a number, which scope lookup does not accept.
+            assert_eq!(fm.extra["scope"].as_str(), Some("2024"), "{text}");
+            assert!(body.starts_with("# Any\n"), "{text}");
+        }
+    }
+
+    #[test]
+    fn ordinary_words_stay_unquoted() {
+        let items = ["raft", "crates/core", "node-id", "v1.2", "caf\u{e9}"].map(String::from);
+        assert_eq!(
+            format_yaml_list(&items),
+            "[raft, crates/core, node-id, v1.2, caf\u{e9}]"
+        );
     }
 }
