@@ -136,6 +136,13 @@ pub fn content_hash(bytes: &[u8]) -> String {
     blake3::hash(bytes).to_hex().to_string()
 }
 
+/// Text without the byte order mark that some editors write at the start of UTF-8 files.
+///
+/// The mark is not whitespace to `str::trim`, so it hides a first-line `---` or `# `.
+pub(crate) fn strip_byte_order_mark(text: &str) -> &str {
+    text.strip_prefix('\u{feff}').unwrap_or(text)
+}
+
 /// Make a path relative to workspace, falling back to the path itself.
 pub fn rel_path_from_workspace(workspace: &Path, file: &Path) -> std::path::PathBuf {
     if let Ok(rel) = file.strip_prefix(workspace) {
