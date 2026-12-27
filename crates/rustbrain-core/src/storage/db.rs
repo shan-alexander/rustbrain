@@ -752,6 +752,8 @@ impl Database {
     }
 
     /// Attempt to resolve all pending links; returns (resolved, still_pending).
+    ///
+    /// Runs in one transaction: either every link found is stored, or none.
     pub fn resolve_pending_links(&self) -> Result<(usize, usize)> {
         let (ids, aliases, titles) = self.link_resolution_maps()?;
         let pending: Vec<(String, String, String, i64)> = {
@@ -780,6 +782,7 @@ impl Database {
             .cloned()
             .collect();
 
+        let tx = self.conn.unchecked_transaction()?;
         let mut resolved = 0usize;
         for (source_id, raw_target, relation_type, created_at) in &pending {
             let target_id = if let Some(sym_path) = raw_target.strip_prefix("symbol:") {
@@ -792,7 +795,12 @@ impl Database {
                         })
                     })
             } else {
-                crate::id::resolve_link_target(raw_target, &ids, &aliases, &titles)
+                // Links from rustdoc are stored with their brackets.
+                let name = raw_target
+                    .strip_prefix("[[")
+                    .and_then(|t| t.strip_suffix("]]"))
+                    .unwrap_or(raw_target);
+                crate::id::resolve_link_target(name, &ids, &aliases, &titles)
             };
 
             if let Some(target_id) = target_id {
@@ -804,14 +812,18 @@ impl Database {
                     decay_rate: 0.0,
                     created_at: *created_at,
                 };
-                self.insert_edge(&edge)?;
-                self.conn.execute(
+                // A symbol whose docs name the symbol itself needs no edge.
+                if relation_type != "doc_links" || edge.target_id != *source_id {
+                    self.insert_edge_on(&tx, &edge)?;
+                }
+                tx.execute(
                     "DELETE FROM pending_links WHERE source_id = ?1 AND raw_target = ?2 AND relation_type = ?3",
                     params![source_id, raw_target, relation_type],
                 )?;
                 resolved += 1;
             }
         }
+        tx.commit()?;
 
         let still = self.count_pending_links()?;
         Ok((resolved, still))
