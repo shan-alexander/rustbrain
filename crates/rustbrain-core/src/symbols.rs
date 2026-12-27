@@ -161,6 +161,9 @@ pub fn parse_symbol_path(raw: &str) -> Option<SymbolRef> {
 /// 1. Exact full id if caller built one
 /// 2. Exact `symbol_name` suffix unique match
 /// 3. Unique `module::name` suffix
+///
+/// Names match in any letter case, and a bare name also matches methods. When
+/// some matches have exactly the given name, only those count.
 pub fn resolve_symbol_ref(
     sym: &SymbolRef,
     symbol_ids: &std::collections::HashSet<String>,
@@ -190,6 +193,12 @@ pub fn resolve_symbol_ref(
     }
     if let Some(c) = &sym.crate_name {
         hits.retain(|id| id.contains(&format!("symbol/{c}/")) || id.contains(c));
+    }
+
+    // `Lift` also matches a method `Track::lift`; the item with that very name wins.
+    let is_exact = |id: &&String| id.rsplit('/').next() == Some(sym.symbol_name.as_str());
+    if hits.iter().any(is_exact) {
+        hits.retain(is_exact);
     }
 
     hits.sort();
@@ -240,6 +249,27 @@ mod tests {
         let refs = extract_symbol_refs(md);
         assert_eq!(refs.len(), 1);
         assert_eq!(refs[0].symbol_name, "query_json");
+    }
+
+    #[test]
+    fn exact_name_wins_over_other_case_and_methods() {
+        let ids: HashSet<String> = [
+            "lift/Lift",
+            "lift/Key",
+            "bug/Track::lift",
+            "bug/LIFT",
+            "bug/Key",
+        ]
+        .iter()
+        .map(|id| format!("symbol/demo/{id}"))
+        .collect();
+        let resolve = |raw| resolve_symbol_ref(&parse_symbol_path(raw).unwrap(), &ids);
+        assert_eq!(resolve("Lift").as_deref(), Some("symbol/demo/lift/Lift"));
+        // No item is called `lift`, and three match it loosely.
+        assert_eq!(resolve("lift"), None);
+        // Two items share the exact name.
+        assert_eq!(resolve("Key"), None);
+        assert_eq!(resolve("bug::Key").as_deref(), Some("symbol/demo/bug/Key"));
     }
 
     #[test]

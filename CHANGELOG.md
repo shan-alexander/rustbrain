@@ -10,7 +10,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - The first `sync` of a workspace is faster, more so the more notes it has. New nodes no longer
-  search the whole index for an old row to replace.
+  search the whole index for an old row to replace, and links to notes that are not indexed yet no
+  longer read every node.
+- During a `sync`, links by part of a path and by symbol name are matched after all files are read. A
+  partial path that fits several notes stays pending, instead of going to the first one indexed.
 
 ### Fixed
 
@@ -29,6 +32,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `obsidian,mmap`. `apply_links` now requires `obsidian`.
 - `links --auto` and orphan suggestions no longer link notes only because they are in the same scope.
   Run `rustbrain links --auto` once to clear existing links of this kind.
+- WikiLinks in rustdoc are complete after the first `sync`. Before, a link to a note that was indexed
+  after the Rust file stayed pending until the next `sync`.
+- `symbol:Lift` now links to the item named `Lift` when methods or items such as `Track::lift` match too.
 
 ## [0.3.23] - 2026-09-12
 
