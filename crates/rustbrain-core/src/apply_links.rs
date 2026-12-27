@@ -17,7 +17,6 @@ use crate::id::resolve_link_target;
 use crate::obsidian::{extract_wikilink_spans, parse_frontmatter, WikiLink};
 use crate::query::PendingLink;
 use crate::storage::Database;
-use crate::symbols::{parse_symbol_path, resolve_symbol_ref};
 use crate::types::{Node, NodeType};
 use aho_corasick::{AhoCorasick, AhoCorasickBuilder, MatchKind};
 use serde::{Deserialize, Serialize};
@@ -1184,12 +1183,9 @@ fn resolve_pending_target(
     symbol_ids: &HashSet<String>,
 ) -> Option<String> {
     if let Some(sym_path) = raw_target.strip_prefix("symbol:") {
-        parse_symbol_path(sym_path)
-            .and_then(|s| resolve_symbol_ref(&s, symbol_ids))
-            .or_else(|| {
-                parse_symbol_path(sym_path)
-                    .and_then(|s| resolve_link_target(&s.symbol_name, ids, aliases, titles))
-            })
+        crate::symbols::resolve_symbol_link(sym_path, symbol_ids, |name| {
+            resolve_link_target(name, ids, aliases, titles)
+        })
     } else {
         resolve_link_target(raw_target, ids, aliases, titles)
     }

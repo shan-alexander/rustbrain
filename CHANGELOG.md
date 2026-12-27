@@ -35,6 +35,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - WikiLinks in rustdoc are complete after the first `sync`. Before, a link to a note that was indexed
   after the Rust file stayed pending until the next `sync`.
 - `symbol:Lift` now links to the item named `Lift` when methods or items such as `Track::lift` match too.
+- A `symbol:` reference that fits several items no longer links to whichever one was indexed last.
+  A bare name such as `symbol:Key` that several items share now stays pending. A qualified reference
+  such as `symbol:log::compact` no longer falls back to its bare last name, so it stays pending when
+  it fits several items and no longer lands on an unrelated note or item with that name.
+- Full-path references to impl methods, such as `symbol:demo-core::belief::OneCell::revise`, now link
+  to the method. Before, they missed the method and could link to another item with the same name.
+  Links already stored in an existing brain keep their old targets until the note that holds the
+  link is changed and synced again, or the brain is rebuilt.
 
 ## [0.3.23] - 2026-09-12
 
