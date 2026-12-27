@@ -26,7 +26,9 @@ use bench::{
     sample_markdown_with_links, sample_plan_markdown, sqlite_like_search, touch_append,
     BenchWorkspace, KEYWORD_RAFT, KEYWORD_SQLITE,
 };
-use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
+use criterion::{
+    black_box, criterion_group, criterion_main, BatchSize, BenchmarkId, Criterion, Throughput,
+};
 use rustbrain_core::{
     extract_wikilinks, Brain, ContextOptions, CsrMmapGraph, GraphOptions, QueryOptions,
 };
@@ -266,6 +268,25 @@ fn bench_sync(c: &mut Criterion) {
                 },
             );
         }
+    }
+
+    // First sync: every node is new. Compare sizes to see how the cost grows.
+    g.sample_size(10);
+    for &n in &[500usize, 1000, 2000, 4000] {
+        let ws = BenchWorkspace::create(n).expect("fixture");
+        g.bench_with_input(BenchmarkId::new("rustbrain_sync_first", n), &n, |b, _| {
+            b.iter_batched(
+                || {
+                    std::fs::remove_dir_all(ws.root.join(".brain")).unwrap();
+                    Brain::create(&ws.root).unwrap()
+                },
+                |mut brain| {
+                    black_box(brain.sync().unwrap().nodes_upserted);
+                    brain
+                },
+                BatchSize::PerIteration,
+            )
+        });
     }
     g.finish();
 }

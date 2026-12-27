@@ -71,10 +71,11 @@ impl Database {
     /// Insert or update a node. Preserves `created_at` on conflict when the
     /// existing row is older (caller should pass original created_at when known).
     pub fn insert_node(&self, node: &Node) -> Result<()> {
-        self.insert_node_on(&self.conn, node)
+        self.insert_node_on(&self.conn, node).map(|_| ())
     }
 
-    pub(crate) fn insert_node_on(&self, conn: &Connection, node: &Node) -> Result<()> {
+    /// [`Self::insert_node`] on `conn`. Returns true when the node did not exist yet.
+    pub(crate) fn insert_node_on(&self, conn: &Connection, node: &Node) -> Result<bool> {
         // Preserve created_at if node already exists.
         let existing_created: Option<i64> = conn
             .query_row(
@@ -116,7 +117,7 @@ impl Database {
                 node.updated_at,
             ],
         )?;
-        Ok(())
+        Ok(existing_created.is_none())
     }
 
     /// Update scope column and densify `scope:…` into FTS tags (content body unchanged).
@@ -400,7 +401,7 @@ impl Database {
 
     /// Idempotent FTS upsert: delete existing rows for `node_id`, then insert once.
     pub fn index_fts(&self, node_id: &str, title: &str, content: &str, tags: &str) -> Result<()> {
-        self.index_fts_on(&self.conn, node_id, title, content, tags)
+        self.index_fts_on(&self.conn, node_id, title, content, tags, true)
     }
 
     /// Fetch indexed FTS body/content for a node (for context excerpts).
@@ -414,6 +415,11 @@ impl Database {
         Ok(content)
     }
 
+    /// [`Self::index_fts`] on `conn`.
+    ///
+    /// Pass `may_exist = false` only when `node_id` cannot have a search row yet.
+    /// Looking for the old row reads the whole table, because `node_id` is not
+    /// indexed there, so doing it for every new node makes a first sync quadratic.
     pub(crate) fn index_fts_on(
         &self,
         conn: &Connection,
@@ -421,8 +427,11 @@ impl Database {
         title: &str,
         content: &str,
         tags: &str,
+        may_exist: bool,
     ) -> Result<()> {
-        conn.execute("DELETE FROM node_fts WHERE node_id = ?1", [node_id])?;
+        if may_exist {
+            conn.execute("DELETE FROM node_fts WHERE node_id = ?1", [node_id])?;
+        }
         conn.execute(
             "INSERT INTO node_fts (node_id, title, content, tags) VALUES (?1, ?2, ?3, ?4)",
             params![node_id, title, content, tags],
@@ -564,6 +573,15 @@ impl Database {
             "SELECT id FROM nodes
              WHERE content_hash IS NOT NULL AND id NOT IN (SELECT node_id FROM node_fts)",
         )?;
+        let rows = stmt.query_map([], |row| row.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Ids that have a search row but no node (a host called [`Self::index_fts`] alone).
+    pub(crate) fn search_rows_without_node(&self) -> Result<HashSet<String>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT node_id FROM node_fts WHERE node_id NOT IN (SELECT id FROM nodes)")?;
         let rows = stmt.query_map([], |row| row.get(0))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
