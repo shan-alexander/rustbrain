@@ -105,6 +105,7 @@ impl IgnoreSet {
 
     fn load_file(&mut self, path: &Path) -> Result<()> {
         let text = std::fs::read_to_string(path)?;
+        let text = crate::id::strip_byte_order_mark(&text);
         for line in text.lines() {
             self.push_line(line);
         }
@@ -112,7 +113,8 @@ impl IgnoreSet {
     }
 
     fn push_line(&mut self, line: &str) {
-        let line = line.trim();
+        // A .gitignore copied into the middle of .rustbrainignore can carry its own mark.
+        let line = crate::id::strip_byte_order_mark(line.trim()).trim();
         if line.is_empty() || line.starts_with('#') {
             return;
         }
@@ -369,6 +371,32 @@ mod tests {
         assert!(set.is_ignored("target/debug/foo", false));
         assert!(set.skip_dir_name("target"));
         assert!(!set.is_ignored("src/main.rs", false));
+    }
+
+    /// Windows editors can start .rustbrainignore with a byte order mark.
+    #[test]
+    fn byte_order_mark_keeps_the_first_pattern() {
+        let dir = tempdir().unwrap();
+        std::fs::write(
+            dir.path().join(".rustbrainignore"),
+            "\u{feff}drafts/\n*.parquet\n",
+        )
+        .unwrap();
+        let set = IgnoreSet::load(dir.path(), false).unwrap();
+        assert!(set.is_ignored("drafts/secret.md", false));
+        assert!(set.is_ignored("foo.parquet", false));
+    }
+
+    #[test]
+    fn byte_order_mark_inside_the_ignore_file_keeps_the_pattern() {
+        let dir = tempdir().unwrap();
+        std::fs::write(
+            dir.path().join(".rustbrainignore"),
+            "# --- imported from .gitignore ---\n\u{feff}drafts/\n",
+        )
+        .unwrap();
+        let set = IgnoreSet::load(dir.path(), false).unwrap();
+        assert!(set.is_ignored("drafts/secret.md", false));
     }
 
     #[test]

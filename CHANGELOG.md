@@ -17,6 +17,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A `.rustbrainignore` (or `.gitignore`) that starts with a UTF-8 byte order mark keeps its first
+  pattern. The mark used to hide that pattern, so files it named were indexed. A mark at the start of
+  a `.canvas` file no longer makes `sync` skip the canvas with a JSON error.
 - Notes with an empty or single-value `tags:` or `aliases:` (`tags:`, `tags: raft`) keep their
   frontmatter. One such field used to drop the whole block, so the note lost its type, title, status,
   scope and aliases. Notes indexed before this fix are corrected the next time they are edited.
