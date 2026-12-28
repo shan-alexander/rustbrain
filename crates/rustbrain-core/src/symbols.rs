@@ -55,27 +55,12 @@ pub struct SymbolRef {
 /// - WikiLinks `[[symbol:…]]` (target already extracted by wikilink parser — also scanned raw)
 pub fn extract_symbol_refs(markdown: &str) -> Vec<SymbolRef> {
     let mut refs = Vec::new();
-    let mut in_fence = false;
     let bytes = markdown.as_bytes();
     let mut i = 0;
+    let mut code = crate::id::CodeScan::default();
     while i < bytes.len() {
-        if is_line_start(bytes, i) && i + 2 < bytes.len() && &bytes[i..i + 3] == b"```" {
-            in_fence = !in_fence;
-            i += 3;
-            continue;
-        }
-        if in_fence {
-            i += 1;
-            continue;
-        }
-        if bytes[i] == b'`' {
-            i += 1;
-            while i < bytes.len() && bytes[i] != b'`' {
-                i += 1;
-            }
-            if i < bytes.len() {
-                i += 1;
-            }
+        if let Some(next) = code.skip_code(bytes, i) {
+            i = next;
             continue;
         }
 
@@ -284,10 +269,6 @@ pub fn note_id_from_path(workspace_rel: &Path) -> String {
     node_id_from_rel_path(workspace_rel)
 }
 
-fn is_line_start(bytes: &[u8], i: usize) -> bool {
-    i == 0 || bytes[i - 1] == b'\n'
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -301,6 +282,14 @@ mod tests {
         assert_eq!(refs[0].symbol_name, "Engine");
         assert_eq!(refs[0].crate_name.as_deref(), Some("demo"));
         assert_eq!(refs[1].symbol_name, "compact_log");
+    }
+
+    #[test]
+    fn ignores_tilde_fenced_symbol() {
+        let md = "~~~\nsymbol:Hidden\n~~~\nsymbol:Visible\nIt`s symbol:AlsoVisible\n";
+        let refs = extract_symbol_refs(md);
+        let names: Vec<_> = refs.iter().map(|r| r.symbol_name.as_str()).collect();
+        assert_eq!(names, vec!["Visible", "AlsoVisible"]);
     }
 
     #[test]
