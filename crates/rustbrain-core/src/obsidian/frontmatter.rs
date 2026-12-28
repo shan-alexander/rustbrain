@@ -118,24 +118,69 @@ fn text_list<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, 
     })
 }
 
+/// The YAML text of a closed leading frontmatter block, and the body after it.
+///
+/// `None` when the note does not open with `---` or the block is never closed.
+fn split_frontmatter(markdown: &str) -> Option<(&str, &str)> {
+    let trimmed = crate::id::strip_byte_order_mark(markdown).trim_start();
+    if !trimmed.starts_with("---") {
+        return None;
+    }
+    let rest = &trimmed[3..];
+    // Allow optional trailing spaces after opening ---
+    let rest = rest.strip_prefix('\n').unwrap_or(rest);
+    let end_idx = rest.find("\n---")?;
+    let body = rest[end_idx + 4..].trim_start_matches('\n');
+    Some((&rest[..end_idx], body))
+}
+
+/// Why a note's leading frontmatter block could not be read.
+///
+/// `sync` still indexes such a note, but without its frontmatter: the type,
+/// title, tags, aliases and scope in the block are lost, and the raw block
+/// stays in the indexed text. [`parse_frontmatter`] cannot tell this case
+/// apart from a note without frontmatter, so use this to report it.
+///
+/// Returns `None` when the note has no closed frontmatter block or the block
+/// reads as frontmatter. A block holding only `null` or `~` counts as empty
+/// frontmatter. A leading byte order mark is ignored.
+///
+/// ```
+/// use rustbrain_core::frontmatter_problem;
+///
+/// let broken = "---\nnode_type: adr\ntags: [storage, raft\n---\n# Use Raft\n";
+/// let problem = frontmatter_problem(broken).expect("unclosed flow sequence");
+/// assert!(problem.contains("flow sequence"), "{problem}");
+///
+/// assert_eq!(frontmatter_problem("---\nnode_type: adr\n---\n# Use Raft\n"), None);
+/// assert_eq!(frontmatter_problem("---\n\n---\n# Empty block\n"), None);
+/// // A leading horizontal rule is not a frontmatter block.
+/// assert_eq!(frontmatter_problem("---\n# Title\n"), None);
+/// ```
+pub fn frontmatter_problem(markdown: &str) -> Option<String> {
+    let (yaml, _) = split_frontmatter(markdown)?;
+    match serde_yaml_ng::from_str::<Frontmatter>(yaml) {
+        Ok(_) => None,
+        // `---` / `null` / `---` is an empty block, not a broken one.
+        Err(_)
+            if matches!(
+                serde_yaml_ng::from_str::<serde_yaml_ng::Value>(yaml),
+                Ok(serde_yaml_ng::Value::Null)
+            ) =>
+        {
+            None
+        }
+        Err(err) => Some(err.to_string()),
+    }
+}
+
 /// Parse a YAML frontmatter block from a markdown header (`--- ... ---`).
 ///
 /// A leading byte order mark is ignored.
 ///
 /// On malformed YAML, returns `(None, original markdown)` without panicking.
 pub fn parse_frontmatter(markdown: &str) -> (Option<Frontmatter>, &str) {
-    let trimmed = crate::id::strip_byte_order_mark(markdown).trim_start();
-    if !trimmed.starts_with("---") {
-        return (None, markdown);
-    }
-
-    let rest = &trimmed[3..];
-    // Allow optional trailing spaces after opening ---
-    let rest = rest.strip_prefix('\n').unwrap_or(rest);
-
-    if let Some(end_idx) = rest.find("\n---") {
-        let yaml_str = &rest[..end_idx];
-        let body = rest[end_idx + 4..].trim_start_matches('\n');
+    if let Some((yaml_str, body)) = split_frontmatter(markdown) {
         match serde_yaml_ng::from_str::<Frontmatter>(yaml_str) {
             Ok(fm) => return (Some(fm), body),
             Err(_) => return (None, markdown),
@@ -225,5 +270,38 @@ mod tests {
         let (fm, body) = parse_frontmatter(content);
         assert!(fm.is_none());
         assert_eq!(body, content);
+    }
+}
+
+#[cfg(test)]
+mod problem_tests {
+    use super::*;
+
+    #[test]
+    fn broken_blocks_are_reported_and_readable_ones_are_not() {
+        for yaml in [
+            "node_type: adr\ntags: [a, b",
+            "node_type: adr\ntitle: x: y",
+            "node_type: adr\n\tbad: 1",
+            "- a\n- b",
+            "just text",
+        ] {
+            let note = format!("---\n{yaml}\n---\n# T\n");
+            assert!(parse_frontmatter(&note).0.is_none(), "{yaml}");
+            assert!(frontmatter_problem(&note).is_some(), "not reported: {yaml}");
+        }
+        for note in [
+            "---\nnode_type: adr\ntags: [a]\n---\n# T\n",
+            "---\n\n---\n# T\n",
+            "---\nnull\n---\n# T\n",
+            "---\n~\n---\n# T\n",
+            "---\n# T\nbody\n",
+            "# T\n---\nx: [\n---\n",
+            "\u{feff}---\r\nnode_type: adr\r\n---\r\n# T\r\n",
+        ] {
+            assert_eq!(frontmatter_problem(note), None, "{note:?}");
+        }
+        let bom_broken = "\u{feff}---\nnode_type: adr\ntags: [a, b\n---\n# T\n";
+        assert!(frontmatter_problem(bom_broken).is_some());
     }
 }

@@ -7,6 +7,56 @@ use crate::types::NodeType;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+/// Report indexed notes whose frontmatter block cannot be read.
+///
+/// Such a note is indexed without its type, title, tags, aliases and scope,
+/// and nothing else says so.
+#[cfg(feature = "obsidian")]
+fn assess_frontmatter(
+    workspace: &Path,
+    db: &Database,
+    findings: &mut Vec<DoctorFinding>,
+) -> Result<()> {
+    let mut broken: Vec<(String, String)> = Vec::new();
+    for (_, rel) in db.list_file_backed_nodes()? {
+        if Path::new(&rel).extension().and_then(|e| e.to_str()) != Some("md") {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(workspace.join(&rel)) else {
+            continue;
+        };
+        let text = String::from_utf8_lossy(&bytes);
+        if let Some(problem) = crate::obsidian::frontmatter_problem(&text) {
+            broken.push((rel, problem.lines().next().unwrap_or_default().to_string()));
+        }
+    }
+    if broken.is_empty() {
+        return Ok(());
+    }
+    broken.sort();
+    let shown: Vec<String> = broken
+        .iter()
+        .take(5)
+        .map(|(rel, problem)| format!("{rel} ({problem})"))
+        .collect();
+    let more = broken.len().saturating_sub(shown.len());
+    let more = if more > 0 {
+        format!("; and {more} more")
+    } else {
+        String::new()
+    };
+    findings.push(DoctorFinding {
+        severity: DoctorSeverity::Warn,
+        code: "unreadable_frontmatter".into(),
+        message: format!(
+            "{} note(s) have frontmatter that is not valid YAML, so their type, title, tags and aliases are ignored: {}{more} — fix the YAML, then run `rustbrain sync`",
+            broken.len(),
+            shown.join("; ")
+        ),
+    });
+    Ok(())
+}
+
 /// Severity of a doctor finding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -269,6 +319,9 @@ pub fn run_doctor_with(workspace: &Path, opts: &DoctorOptions) -> Result<DoctorR
     }
 
     assess_scopes(&workspace, &db, &mut findings)?;
+
+    #[cfg(feature = "obsidian")]
+    assess_frontmatter(&workspace, &db, &mut findings)?;
 
     let orphan_list = crate::autolink::list_orphan_notes(&db)?;
     let orphan_notes = orphan_list.len();
@@ -916,5 +969,47 @@ mod tests {
             "findings={:?}",
             report.findings
         );
+    }
+
+    #[cfg(feature = "obsidian")]
+    #[test]
+    fn doctor_reports_notes_whose_frontmatter_cannot_be_read() {
+        let dir = tempdir().unwrap();
+        let docs = dir.path().join("docs");
+        std::fs::create_dir_all(&docs).unwrap();
+        std::fs::write(
+            docs.join("broken.md"),
+            "---\nnode_type: adr\ntags: [storage, raft\n---\n# Broken\n",
+        )
+        .unwrap();
+        std::fs::write(docs.join("good.md"), "---\nnode_type: adr\n---\n# Good\n").unwrap();
+        std::fs::write(docs.join("rule.md"), "---\n# Starts with a rule\n").unwrap();
+        let mut brain = Brain::create(dir.path()).unwrap();
+        brain.sync().unwrap();
+
+        let finding = |report: &DoctorReport| {
+            report
+                .findings
+                .iter()
+                .find(|f| f.code == "unreadable_frontmatter")
+                .map(|f| f.message.clone())
+        };
+        let message = finding(&run_doctor(dir.path()).unwrap()).expect("broken note reported");
+        assert!(message.starts_with("1 note(s)"), "{message}");
+        assert!(message.contains("docs/broken.md"), "{message}");
+        assert!(!message.contains("good.md"), "{message}");
+        assert!(!message.contains("rule.md"), "{message}");
+
+        // A second sync skips the unchanged note, and doctor still reports it.
+        brain.sync().unwrap();
+        assert!(finding(&run_doctor(dir.path()).unwrap()).is_some());
+
+        std::fs::write(
+            docs.join("broken.md"),
+            "---\nnode_type: adr\ntags: [storage, raft]\n---\n# Broken\n",
+        )
+        .unwrap();
+        brain.sync().unwrap();
+        assert_eq!(finding(&run_doctor(dir.path()).unwrap()), None);
     }
 }
