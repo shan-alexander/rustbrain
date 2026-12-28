@@ -138,7 +138,7 @@ pub use ast::{compute_symbol_hash, AstError, CodeAstParser, SymbolAnchor};
 
 #[cfg(feature = "obsidian")]
 pub use obsidian::{
-    extract_wikilink_spans, extract_wikilinks, parse_frontmatter, CanvasEdge, CanvasNode,
+    extract_wikilink_spans, extract_wikilinks, frontmatter_problem, parse_frontmatter, CanvasEdge,
     Frontmatter, ObsidianCanvas, WikiLink, WikiLinkSpan,
 };
 

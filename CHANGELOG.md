@@ -17,6 +17,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `rustbrain doctor` now warns (`unreadable_frontmatter`) about notes whose frontmatter block is
+  not valid YAML or is not a mapping. Such a note is indexed without its type, title, tags, aliases
+  and scope, which used to happen silently. The new `frontmatter_problem` function reports why a
+  block cannot be read.
 - Notes with an empty or single-value `tags:` or `aliases:` (`tags:`, `tags: raft`) keep their
   frontmatter. One such field used to drop the whole block, so the note lost its type, title, status,
   scope and aliases. Notes indexed before this fix are corrected the next time they are edited.

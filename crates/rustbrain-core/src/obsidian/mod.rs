@@ -8,5 +8,5 @@ pub mod frontmatter;
 pub mod wikilink;
 
 pub use canvas::{CanvasEdge, CanvasNode, ObsidianCanvas};
-pub use frontmatter::{parse_frontmatter, Frontmatter};
+pub use frontmatter::{frontmatter_problem, parse_frontmatter, Frontmatter};
 pub use wikilink::{extract_wikilink_spans, extract_wikilinks, WikiLink, WikiLinkSpan};
