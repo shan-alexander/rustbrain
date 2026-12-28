@@ -68,7 +68,21 @@ pub struct CanvasEdge {
 
 impl ObsidianCanvas {
     /// Parse an Obsidian `.canvas` JSON document.
+    ///
+    /// A leading UTF-8 byte order mark, which some editors write at the start of
+    /// the file, is ignored.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use rustbrain_core::obsidian::ObsidianCanvas;
+    ///
+    /// let json = "\u{feff}{\"nodes\": [], \"edges\": []}";
+    /// let canvas = ObsidianCanvas::parse_str(json).unwrap();
+    /// assert!(canvas.nodes.is_empty());
+    /// ```
     pub fn parse_str(json_content: &str) -> Result<Self, CanvasError> {
+        let json_content = crate::id::strip_byte_order_mark(json_content);
         Ok(serde_json::from_str::<Self>(json_content)?)
     }
 
@@ -137,5 +151,12 @@ mod tests {
         assert_eq!(rels[0].0, "concepts/raft");
         assert_eq!(rels[0].1, "Log Compaction");
         assert_eq!(rels[0].2, "implements");
+    }
+
+    #[test]
+    fn byte_order_mark_does_not_break_canvas_json() {
+        let json = "\u{feff}{\"nodes\": [{\"id\": \"n1\", \"type\": \"file\", \"file\": \"a.md\", \"x\": 0, \"y\": 0, \"width\": 1, \"height\": 1}], \"edges\": []}";
+        let canvas = ObsidianCanvas::parse_str(json).unwrap();
+        assert_eq!(canvas.nodes.len(), 1);
     }
 }
