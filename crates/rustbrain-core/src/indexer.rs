@@ -44,6 +44,8 @@ struct WalkLog {
     canvas_paths: Vec<PathBuf>,
     /// Where nodes and search rows did not match before the walk.
     gaps: SearchGaps,
+    /// Unchanged nodes seen during the walk whose scope alignment is batched once.
+    unchanged_scopes: Vec<(String, String)>,
 }
 
 /// Nodes and search rows that exist without the other. Both are normally empty.
@@ -138,6 +140,9 @@ impl WorkspaceIndexer {
             &mut ast_parser,
         )?;
 
+        self.db
+            .align_node_scopes_batch(&log.unchanged_scopes, self.scopes.is_multi())?;
+
         self.prune_missing(
             &log,
             &mut stats,
@@ -217,11 +222,17 @@ impl WorkspaceIndexer {
             let path = self.workspace.join(rel);
             match path.extension().and_then(|e| e.to_str()) {
                 Some("md") => self
-                    .index_markdown_node(&path, &log.gaps, LinkTiming::AfterWalk, &mut scratch)
+                    .index_markdown_node(
+                        &path,
+                        &log.gaps,
+                        LinkTiming::AfterWalk,
+                        None,
+                        &mut scratch,
+                    )
                     .map(|_| ()),
                 #[cfg(feature = "ast")]
                 Some("rs") => self
-                    .index_rust_file(&path, ast_parser, &log.gaps, &mut scratch)
+                    .index_rust_file(&path, ast_parser, &log.gaps, None, &mut scratch)
                     .map(|_| ()),
                 _ => Ok(()),
             }
@@ -255,7 +266,7 @@ impl WorkspaceIndexer {
     /// Index a single Markdown note (transactional, content-hash aware).
     pub fn index_markdown_file(&self, file_path: &Path, stats: &mut SyncStats) -> Result<()> {
         let gaps = SearchGaps::read(&self.db)?;
-        self.index_markdown_node(file_path, &gaps, LinkTiming::Now, stats)
+        self.index_markdown_node(file_path, &gaps, LinkTiming::Now, None, stats)
             .map(|_| ())
     }
 
@@ -268,6 +279,7 @@ impl WorkspaceIndexer {
         file_path: &Path,
         gaps: &SearchGaps,
         timing: LinkTiming,
+        scope_queue: Option<&mut Vec<(String, String)>>,
         stats: &mut SyncStats,
     ) -> Result<Option<String>> {
         if !file_path.exists() || file_path.extension().and_then(|e| e.to_str()) != Some("md") {
@@ -330,8 +342,12 @@ impl WorkspaceIndexer {
         if let Some(existing) = self.db.get_content_hash(&node_id)? {
             if existing == hash && !gaps.unsearchable.contains(&node_id) {
                 // Keep scope aligned when multi-brain roots change without content edits.
-                self.db
-                    .align_node_scope(&node_id, &scope, self.scopes.is_multi())?;
+                if let Some(queue) = scope_queue {
+                    queue.push((node_id.clone(), scope));
+                } else {
+                    self.db
+                        .align_node_scope(&node_id, &scope, self.scopes.is_multi())?;
+                }
                 stats.nodes_skipped_unchanged += 1;
                 return Ok(Some(node_id));
             }
@@ -695,7 +711,13 @@ impl WorkspaceIndexer {
                 let ext = path.extension().and_then(|e| e.to_str());
                 let result = match ext {
                     Some("md") => self
-                        .index_markdown_node(&path, &log.gaps, LinkTiming::AfterWalk, stats)
+                        .index_markdown_node(
+                            &path,
+                            &log.gaps,
+                            LinkTiming::AfterWalk,
+                            Some(&mut log.unchanged_scopes),
+                            stats,
+                        )
                         .map(|id| log.live_ids.extend(id)),
                     #[cfg(feature = "obsidian")]
                     Some("canvas") => self
@@ -703,7 +725,13 @@ impl WorkspaceIndexer {
                         .map(|()| log.canvas_paths.push(path.clone())),
                     #[cfg(feature = "ast")]
                     Some("rs") => self
-                        .index_rust_file(&path, ast_parser, &log.gaps, stats)
+                        .index_rust_file(
+                            &path,
+                            ast_parser,
+                            &log.gaps,
+                            Some(&mut log.unchanged_scopes),
+                            stats,
+                        )
                         .map(|ids| log.live_ids.extend(ids)),
                     _ => Ok(()),
                 };
@@ -724,6 +752,7 @@ impl WorkspaceIndexer {
         path: &Path,
         ast_parser: &mut crate::ast::CodeAstParser,
         gaps: &SearchGaps,
+        mut scope_queue: Option<&mut Vec<(String, String)>>,
         stats: &mut SyncStats,
     ) -> Result<Vec<String>> {
         let rel = rel_path_from_workspace(&self.workspace, path);
@@ -765,10 +794,14 @@ impl WorkspaceIndexer {
 
             let scope = self.owner_scope(&anchor.file_path);
             if unchanged {
-                self.db
-                    .align_node_scope(&node_id, &scope, self.scopes.is_multi())?;
-            }
-            if !unchanged {
+                if let Some(queue) = scope_queue.as_deref_mut() {
+                    queue.push((node_id.clone(), scope));
+                } else {
+                    self.db
+                        .align_node_scope(&node_id, &scope, self.scopes.is_multi())?;
+                }
+                stats.nodes_skipped_unchanged += 1;
+            } else {
                 let now = Utc::now().timestamp();
                 let node = Node {
                     id: node_id.clone(),
@@ -824,8 +857,6 @@ impl WorkspaceIndexer {
                 })?;
 
                 stats.nodes_upserted += 1;
-            } else {
-                stats.nodes_skipped_unchanged += 1;
             }
 
             // Always (re)link rustdoc WikiLinks → notes so new notes resolve later.

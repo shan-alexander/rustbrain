@@ -14,6 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   longer read every node.
 - During a `sync`, links by part of a path and by symbol name are matched after all files are read. A
   partial path that fits several notes stays pending, instead of going to the first one indexed.
+- Scope updates across many nodes (`sync` after changing scopes, `scopes reconcile`, and
+  `scopes absorb`) now run in one transaction with a single scan of `node_fts` instead of scanning
+  the search table per node.
 
 ### Fixed
 
