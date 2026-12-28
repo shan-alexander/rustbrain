@@ -10,6 +10,10 @@
 //! IDs are lowercase, `/`-separated, and extension-stripped. They are the
 //! primary key in SQLite and the string key in the CSR id table.
 
+#[path = "code_scan.rs"]
+mod code_scan;
+pub(crate) use code_scan::CodeScan;
+
 use std::path::{Component, Path};
 
 /// Build a stable node id from a workspace-relative file path.

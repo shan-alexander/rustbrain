@@ -54,30 +54,12 @@ pub fn extract_wikilink_spans(markdown: &str) -> Vec<WikiLinkSpan> {
     let bytes = markdown.as_bytes();
     let len = bytes.len();
     let mut i = 0;
-    let mut in_fence = false;
+    let mut code = crate::id::CodeScan::default();
 
     while i < len {
-        // Fence toggle on lines starting with ```
-        if is_line_start(bytes, i) && i + 2 < len && &bytes[i..i + 3] == b"```" {
-            in_fence = !in_fence;
-            i += 3;
-            continue;
-        }
-
-        if in_fence {
-            i += 1;
-            continue;
-        }
-
-        // Inline code span: skip until next unescaped `
-        if bytes[i] == b'`' {
-            i += 1;
-            while i < len && bytes[i] != b'`' {
-                i += 1;
-            }
-            if i < len {
-                i += 1;
-            }
+        // Fenced blocks (``` or ~~~) and inline code spans are not links.
+        if let Some(next) = code.skip_code(bytes, i) {
+            i = next;
             continue;
         }
 
@@ -121,10 +103,6 @@ pub fn extract_wikilink_spans(markdown: &str) -> Vec<WikiLinkSpan> {
     links
 }
 
-fn is_line_start(bytes: &[u8], i: usize) -> bool {
-    i == 0 || bytes[i - 1] == b'\n'
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -151,6 +129,23 @@ mod tests {
         let links = extract_wikilinks(text);
         let names: Vec<_> = links.iter().map(|l| l.target_node.as_str()).collect();
         assert_eq!(names, vec!["Real", "Yes"]);
+    }
+
+    #[test]
+    fn ignores_tilde_indented_and_long_fences() {
+        let text = "[[A]]\n~~~\n[[Tilde]]\n~~~\n  ```\n[[Indented]]\n  ```\n````md\n```\n[[Inner]]\n```\n````\n[[B]]";
+        let names: Vec<_> = extract_wikilinks(text)
+            .into_iter()
+            .map(|l| l.target_node)
+            .collect();
+        assert_eq!(names, vec!["A", "B"]);
+    }
+
+    #[test]
+    fn stray_backtick_does_not_hide_later_links() {
+        let links = extract_wikilinks("It`s fine. See [[Later]].");
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].target_node, "Later");
     }
 
     #[test]

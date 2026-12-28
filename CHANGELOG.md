@@ -17,6 +17,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- WikiLinks and `symbol:` references inside a `~~~` fence, a fence indented by up to 3 spaces, or a
+  fence longer than three backticks are no longer treated as links, and `links --apply` no longer
+  rewrites them. A backtick with no matching backtick, as in "It`s", no longer hides the links after
+  it on the same line.
 - Notes with an empty or single-value `tags:` or `aliases:` (`tags:`, `tags: raft`) keep their
   frontmatter. One such field used to drop the whole block, so the note lost its type, title, status,
   scope and aliases. Notes indexed before this fix are corrected the next time they are edited.

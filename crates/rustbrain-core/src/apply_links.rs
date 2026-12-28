@@ -1196,25 +1196,10 @@ fn find_symbol_token(content: &str, raw_target: &str) -> Option<(usize, usize, S
     let needle = raw_target;
     let bytes = content.as_bytes();
     let mut i = 0;
-    let mut in_fence = false;
+    let mut code = crate::id::CodeScan::default();
     while i + needle.len() <= bytes.len() {
-        if is_line_start_bytes(bytes, i) && i + 2 < bytes.len() && &bytes[i..i + 3] == b"```" {
-            in_fence = !in_fence;
-            i += 3;
-            continue;
-        }
-        if in_fence {
-            i += 1;
-            continue;
-        }
-        if bytes[i] == b'`' {
-            i += 1;
-            while i < bytes.len() && bytes[i] != b'`' {
-                i += 1;
-            }
-            if i < bytes.len() {
-                i += 1;
-            }
+        if let Some(next) = code.skip_code(bytes, i) {
+            i = next;
             continue;
         }
         if content.is_char_boundary(i)
@@ -1817,46 +1802,14 @@ fn build_unlinkable_mask(content: &str) -> Vec<u8> {
     }
 
     let mut i = 0;
-    let mut in_fence = false;
+    let mut code = crate::id::CodeScan::default();
     while i < len {
-        if is_line_start_bytes(bytes, i) && i + 2 < len && &bytes[i..i + 3] == b"```" {
-            // mark whole fence line start; toggle and mark until end fence
-            let fence_start = i;
-            in_fence = !in_fence;
-            i += 3;
-            if in_fence {
-                // mark until closing fence
-                while i < len {
-                    if is_line_start_bytes(bytes, i) && i + 2 < len && &bytes[i..i + 3] == b"```" {
-                        for b in mask.iter_mut().take(i + 3).skip(fence_start) {
-                            *b = 1;
-                        }
-                        i += 3;
-                        in_fence = false;
-                        break;
-                    }
-                    i += 1;
-                }
-                if in_fence {
-                    for b in mask.iter_mut().skip(fence_start) {
-                        *b = 1;
-                    }
-                }
-            }
-            continue;
-        }
-        if bytes[i] == b'`' {
-            let s = i;
-            i += 1;
-            while i < len && bytes[i] != b'`' {
-                i += 1;
-            }
-            if i < len {
-                i += 1;
-            }
-            for b in mask.iter_mut().take(i).skip(s) {
+        // Fenced blocks (``` or ~~~) and inline code spans are not linkable.
+        if let Some(next) = code.skip_code(bytes, i) {
+            for b in mask.iter_mut().take(next).skip(i) {
                 *b = 1;
             }
+            i = next;
             continue;
         }
         if i + 1 < len && bytes[i] == b'[' && bytes[i + 1] == b'[' {
@@ -1929,10 +1882,6 @@ fn identifier_boundaries(content: &str, start: usize, end: usize) -> bool {
         }
     }
     true
-}
-
-fn is_line_start_bytes(bytes: &[u8], i: usize) -> bool {
-    i == 0 || bytes[i - 1] == b'\n'
 }
 
 fn is_generated_file(rel: &str, content: &str) -> bool {
