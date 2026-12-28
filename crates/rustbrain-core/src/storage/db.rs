@@ -10,6 +10,14 @@ use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
+fn normalize_scope(scope: &str) -> &str {
+    if scope.trim().is_empty() {
+        crate::scopes::MAIN_SCOPE
+    } else {
+        scope
+    }
+}
+
 #[cfg(feature = "ast")]
 use crate::ast::SymbolAnchor;
 
@@ -122,7 +130,7 @@ impl Database {
 
     /// Update scope column and densify `scope:…` into FTS tags (content body unchanged).
     pub fn set_node_scope(&self, node_id: &str, scope: &str) -> Result<()> {
-        self.write_node_scope(node_id, scope, true)
+        self.set_node_scopes_batch(&[(node_id, scope)], true)
     }
 
     /// Bring an unchanged node to the scope state indexing it would write.
@@ -131,70 +139,213 @@ impl Database {
     /// already in that state is not written: rewriting one search row scans the
     /// whole FTS table, because `node_id` is not indexed there.
     pub(crate) fn align_node_scope(&self, node_id: &str, scope: &str, tagged: bool) -> Result<()> {
+        let scope = normalize_scope(scope);
+        if self.is_node_scope_aligned(node_id, scope, tagged)? == Some(false) {
+            self.set_node_scopes_batch(&[(node_id, scope)], tagged)?;
+        }
+        Ok(())
+    }
+
+    /// Bring a batch of unchanged nodes to the scope state indexing them would write.
+    ///
+    /// Nodes already aligned are skipped via indexed PK lookups; all misaligned
+    /// nodes are updated together in one transaction with a single scan of
+    /// `node_fts`.
+    pub(crate) fn align_node_scopes_batch(
+        &self,
+        candidates: &[(String, String)],
+        tagged: bool,
+    ) -> Result<()> {
+        if candidates.is_empty() {
+            return Ok(());
+        }
+        let mut misaligned: Vec<(&str, &str)> = Vec::new();
+        for (node_id, raw_scope) in candidates {
+            let scope = normalize_scope(raw_scope);
+            if self.is_node_scope_aligned(node_id, scope, tagged)? == Some(false) {
+                misaligned.push((node_id.as_str(), scope));
+            }
+        }
+        if !misaligned.is_empty() {
+            self.set_node_scopes_batch(&misaligned, tagged)?;
+        }
+        Ok(())
+    }
+
+    fn is_node_scope_aligned(
+        &self,
+        node_id: &str,
+        scope: &str,
+        tagged: bool,
+    ) -> Result<Option<bool>> {
         let aligned: Option<bool> = self
             .conn
             .prepare_cached(
-                "SELECT n.scope = ?2 AND ?3 = EXISTS(
-                     SELECT 1 FROM node_tags t WHERE t.node_id = n.id AND t.tag = 'scope:' || ?2
-                 )
+                "SELECT n.scope = ?2
+                        AND ?3 = EXISTS(
+                            SELECT 1 FROM node_tags t
+                            WHERE t.node_id = n.id AND t.tag = 'scope:' || ?2
+                        )
+                        AND NOT EXISTS(
+                            SELECT 1 FROM node_tags t
+                            WHERE t.node_id = n.id
+                              AND t.tag GLOB 'scope:*'
+                              AND t.tag != 'scope:' || ?2
+                        )
                  FROM nodes n WHERE n.id = ?1",
             )?
             .query_row(params![node_id, scope, tagged], |row| row.get(0))
             .optional()?;
-        if aligned == Some(false) {
-            self.write_node_scope(node_id, scope, tagged)?;
-        }
-        Ok(())
+        Ok(aligned)
     }
 
-    fn write_node_scope(&self, node_id: &str, scope: &str, tagged: bool) -> Result<()> {
-        let scope = if scope.trim().is_empty() {
-            crate::scopes::MAIN_SCOPE
-        } else {
-            scope
-        };
-        self.conn.execute(
-            "UPDATE nodes SET scope = ?1 WHERE id = ?2",
-            params![scope, node_id],
-        )?;
-        // Refresh FTS tags densify without full reindex of body.
-        let node: Option<(String, String)> = self
-            .conn
-            .query_row(
-                "SELECT title, node_type FROM nodes WHERE id = ?1",
-                [node_id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()?;
-        let content = self.get_fts_content(node_id)?.unwrap_or_default();
-        let mut tags = self.get_tags_for_node(node_id)?;
-        tags.retain(|t| !t.starts_with("scope:"));
-        if tagged {
-            tags.push(format!("scope:{scope}"));
+    /// Update `nodes.scope`, `node_tags`, and `node_fts` tags for many nodes in one
+    /// transaction with a single scan of `node_fts` (preserving each node's FTS body).
+    pub(crate) fn set_node_scopes_batch(
+        &self,
+        updates: &[(&str, &str)],
+        tagged: bool,
+    ) -> Result<()> {
+        if updates.is_empty() {
+            return Ok(());
         }
-        if let Some((title, node_type)) = node {
-            let mut fts_tags = tags.join(" ");
-            // The indexer marks symbols with this word in the search row only.
-            if node_type == NodeType::Symbol.as_str() {
-                fts_tags = format!("symbol {fts_tags}").trim_end().to_string();
+        self.with_transaction(|conn| {
+            conn.execute_batch(
+                "DROP TABLE IF EXISTS temp.scope_updates;
+                 CREATE TEMP TABLE temp.scope_updates (
+                     node_id TEXT PRIMARY KEY NOT NULL,
+                     scope   TEXT NOT NULL
+                 );",
+            )?;
+            {
+                let mut insert = conn.prepare(
+                    "INSERT OR REPLACE INTO temp.scope_updates (node_id, scope) VALUES (?1, ?2)",
+                )?;
+                for &(node_id, raw_scope) in updates {
+                    insert.execute(params![node_id, normalize_scope(raw_scope)])?;
+                }
             }
-            self.index_fts(node_id, &title, &content, &fts_tags)?;
-        }
-        // Also replace node_tags so tag queries see scope densify
-        self.replace_node_tags(node_id, &tags)?;
-        Ok(())
-    }
 
-    fn get_tags_for_node(&self, node_id: &str) -> Result<Vec<String>> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT tag FROM node_tags WHERE node_id = ?1")?;
-        let rows = stmt.query_map([node_id], |row| row.get(0))?;
-        let mut v = Vec::new();
-        for r in rows {
-            v.push(r?);
-        }
-        Ok(v)
+            conn.execute(
+                "UPDATE nodes
+                 SET scope = (SELECT s.scope FROM temp.scope_updates s WHERE s.node_id = nodes.id)
+                 WHERE id IN (SELECT node_id FROM temp.scope_updates)",
+                [],
+            )?;
+
+            conn.execute(
+                "DELETE FROM node_tags
+                 WHERE node_id IN (SELECT node_id FROM temp.scope_updates)
+                   AND tag GLOB 'scope:*'",
+                [],
+            )?;
+            if tagged {
+                conn.execute(
+                    "INSERT OR IGNORE INTO node_tags (node_id, tag)
+                     SELECT s.node_id, 'scope:' || s.scope
+                     FROM temp.scope_updates s
+                     JOIN nodes n ON n.id = s.node_id",
+                    [],
+                )?;
+            }
+
+            // One scan of node_fts: collect existing content and rowids so deletes
+            // use FTS5's rowid B-tree instead of rescanning node_fts per node.
+            let mut fts_rowids: Vec<i64> = Vec::with_capacity(updates.len());
+            let mut fts_content: HashMap<String, String> = HashMap::with_capacity(updates.len());
+            {
+                let mut stmt = conn.prepare(
+                    "SELECT f.rowid, f.node_id, f.content
+                     FROM node_fts f
+                     WHERE f.node_id IN (SELECT node_id FROM temp.scope_updates)",
+                )?;
+                let mut rows = stmt.query([])?;
+                while let Some(row) = rows.next()? {
+                    let rowid: i64 = row.get(0)?;
+                    let nid: String = row.get(1)?;
+                    let content: String = row.get(2)?;
+                    fts_rowids.push(rowid);
+                    fts_content.entry(nid).or_insert(content);
+                }
+            }
+
+            // Load metadata in struct-of-arrays layout for the FTS rewrite pass.
+            let mut node_ids: Vec<String> = Vec::with_capacity(updates.len());
+            let mut titles: Vec<String> = Vec::with_capacity(updates.len());
+            let mut is_symbol: Vec<bool> = Vec::with_capacity(updates.len());
+            {
+                let mut stmt = conn.prepare(
+                    "SELECT n.id, n.title, n.node_type
+                     FROM nodes n
+                     JOIN temp.scope_updates s ON s.node_id = n.id",
+                )?;
+                let mut rows = stmt.query([])?;
+                while let Some(row) = rows.next()? {
+                    let nid: String = row.get(0)?;
+                    let title: String = row.get(1)?;
+                    let node_type: String = row.get(2)?;
+                    node_ids.push(nid);
+                    titles.push(title);
+                    is_symbol.push(node_type == NodeType::Symbol.as_str());
+                }
+            }
+
+            // Join each node's updated tags directly into one space-separated string.
+            let mut tags_by_node: HashMap<String, String> = HashMap::with_capacity(node_ids.len());
+            {
+                let mut stmt = conn.prepare(
+                    "SELECT t.node_id, t.tag
+                     FROM node_tags t
+                     JOIN temp.scope_updates s ON s.node_id = t.node_id",
+                )?;
+                let mut rows = stmt.query([])?;
+                while let Some(row) = rows.next()? {
+                    let nid: String = row.get(0)?;
+                    let tag: String = row.get(1)?;
+                    let entry = tags_by_node.entry(nid).or_default();
+                    if !entry.is_empty() {
+                        entry.push(' ');
+                    }
+                    entry.push_str(&tag);
+                }
+            }
+
+            {
+                let mut del = conn.prepare("DELETE FROM node_fts WHERE rowid = ?1")?;
+                for rowid in fts_rowids {
+                    del.execute([rowid])?;
+                }
+            }
+
+            {
+                let mut ins = conn.prepare(
+                    "INSERT INTO node_fts (node_id, title, content, tags) VALUES (?1, ?2, ?3, ?4)",
+                )?;
+                let mut sym_buf = String::new();
+                for i in 0..node_ids.len() {
+                    let nid = node_ids[i].as_str();
+                    let title = titles[i].as_str();
+                    let content = fts_content.get(nid).map(String::as_str).unwrap_or("");
+                    let raw_tags = tags_by_node.get(nid).map(String::as_str).unwrap_or("");
+                    // The indexer marks symbols with this word in the search row only.
+                    let fts_tags = if is_symbol[i] {
+                        sym_buf.clear();
+                        sym_buf.push_str("symbol");
+                        if !raw_tags.is_empty() {
+                            sym_buf.push(' ');
+                            sym_buf.push_str(raw_tags);
+                        }
+                        sym_buf.as_str()
+                    } else {
+                        raw_tags
+                    };
+                    ins.execute(params![nid, title, content, fts_tags])?;
+                }
+            }
+
+            conn.execute("DROP TABLE IF EXISTS temp.scope_updates", [])?;
+            Ok(())
+        })
     }
 
     /// Read scope for a node (defaults to main if missing).
@@ -910,5 +1061,109 @@ mod tests {
         assert_eq!(got.created_at, 10);
         assert_eq!(got.updated_at, 20);
         assert_eq!(got.title, "updated");
+    }
+    #[test]
+    fn set_node_scopes_batch_updates_notes_and_symbols_preserving_fts() {
+        let db = Database::open_in_memory().unwrap();
+        let mut note = sample_node("docs/raft");
+        note.title = "Raft".into();
+        db.insert_node(&note).unwrap();
+        db.replace_node_tags(
+            &note.id,
+            &["rust".into(), "perf".into(), "scope:legacy".into()],
+        )
+        .unwrap();
+        db.index_fts(
+            &note.id,
+            &note.title,
+            "consensus quorum log",
+            "rust perf scope:legacy",
+        )
+        .unwrap();
+
+        let mut sym = sample_node("sym/core/engine/start");
+        sym.node_type = NodeType::Symbol;
+        sym.title = "start".into();
+        db.insert_node(&sym).unwrap();
+        db.index_fts(&sym.id, &sym.title, "start engine loop", "symbol")
+            .unwrap();
+
+        db.set_node_scopes_batch(
+            &[
+                ("docs/raft", "core"),
+                ("sym/core/engine/start", "cli"),
+                ("missing/node", "core"),
+            ],
+            true,
+        )
+        .unwrap();
+
+        assert_eq!(
+            db.get_node_scope("docs/raft").unwrap().as_deref(),
+            Some("core")
+        );
+        assert_eq!(
+            db.get_node_scope("sym/core/engine/start")
+                .unwrap()
+                .as_deref(),
+            Some("cli")
+        );
+        let note_tags = db.get_tags_for("docs/raft").unwrap();
+        assert!(note_tags.contains(&"rust".to_string()));
+        assert!(note_tags.contains(&"perf".to_string()));
+        assert!(note_tags.contains(&"scope:core".to_string()));
+        assert!(!note_tags.contains(&"scope:legacy".to_string()));
+        assert_eq!(
+            db.get_tags_for("sym/core/engine/start").unwrap(),
+            vec!["scope:cli".to_string()]
+        );
+        assert_eq!(db.count_fts_rows().unwrap(), 2);
+        assert_eq!(db.search_fts("quorum").unwrap().len(), 1);
+        assert_eq!(db.search_fts("engine").unwrap().len(), 1);
+        assert_eq!(db.search_fts("symbol").unwrap().len(), 1);
+        assert_eq!(db.search_fts("core").unwrap().len(), 1);
+        assert_eq!(db.search_fts("cli").unwrap().len(), 1);
+
+        // Untagging clears scope:* tags while preserving user tags, symbol marker, and body.
+        db.set_node_scopes_batch(
+            &[("docs/raft", " "), ("sym/core/engine/start", "main")],
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            db.get_node_scope("docs/raft").unwrap().as_deref(),
+            Some("main")
+        );
+        let note_tags_after = db.get_tags_for("docs/raft").unwrap();
+        assert!(note_tags_after.contains(&"rust".to_string()));
+        assert!(note_tags_after.contains(&"perf".to_string()));
+        assert!(!note_tags_after.iter().any(|t| t.starts_with("scope:")));
+        assert!(db.get_tags_for("sym/core/engine/start").unwrap().is_empty());
+        assert_eq!(db.count_fts_rows().unwrap(), 2);
+        assert_eq!(db.search_fts("quorum").unwrap().len(), 1);
+        assert_eq!(db.search_fts("symbol").unwrap().len(), 1);
+        assert!(db.search_fts("main").unwrap().is_empty());
+    }
+
+    #[test]
+    fn align_node_scopes_batch_cleans_stale_scope_tag_when_untagged() {
+        let db = Database::open_in_memory().unwrap();
+        let n = sample_node("docs/stale");
+        db.insert_node(&n).unwrap();
+        db.replace_node_tags(&n.id, &["keep".into(), "scope:old".into()])
+            .unwrap();
+        db.index_fts(&n.id, &n.title, "body text", "keep scope:old")
+            .unwrap();
+
+        db.align_node_scopes_batch(&[("docs/stale".into(), "main".into())], false)
+            .unwrap();
+
+        assert_eq!(
+            db.get_tags_for("docs/stale").unwrap(),
+            vec!["keep".to_string()]
+        );
+        assert_eq!(db.count_fts_rows().unwrap(), 1);
+        assert_eq!(db.search_fts("body").unwrap().len(), 1);
+        assert!(db.search_fts("old").unwrap().is_empty());
     }
 }

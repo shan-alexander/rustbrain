@@ -771,15 +771,20 @@ pub fn absorb_scope(workspace: &Path, db: &Database, id: &str) -> Result<AbsorbR
         .ok_or_else(|| BrainError::other(format!("unknown scope {id:?}")))?;
     let scope_id = sc.id.clone();
     let main = m.main_id.clone();
-    let mut stmt = db.conn.prepare("SELECT id FROM nodes WHERE scope = ?1")?;
-    let ids: Vec<String> = stmt
-        .query_map([&scope_id], |row| row.get(0))?
-        .filter_map(|r| r.ok())
+    let ids: Vec<String> = {
+        let mut stmt = db.conn.prepare("SELECT id FROM nodes WHERE scope = ?1")?;
+        let rows = stmt
+            .query_map([&scope_id], |row| row.get(0))?
+            .filter_map(|r| r.ok())
+            .collect();
+        rows
+    };
+    let n = ids.len();
+    let updates: Vec<(&str, &str)> = ids
+        .iter()
+        .map(|nid| (nid.as_str(), main.as_str()))
         .collect();
-    let n = reassign_node_scopes(db, &scope_id, &main)?;
-    for nid in &ids {
-        db.set_node_scope(nid, &main)?;
-    }
+    db.set_node_scopes_batch(&updates, m.is_multi())?;
     let m = remove_scope_def(workspace, &scope_id)?;
     Ok(AbsorbReport {
         absorbed_id: scope_id,
@@ -803,35 +808,20 @@ pub struct AbsorbReport {
 pub fn absorb_all_to_main(workspace: &Path, db: &Database) -> Result<AbsorbAllReport> {
     let m = load_manifest(workspace)?;
     let ids: Vec<String> = m.scopes.iter().map(|s| s.id.clone()).collect();
-    let mut total = 0usize;
-    let mut touched: Vec<String> = Vec::new();
-    for id in &ids {
-        let mut stmt = db.conn.prepare("SELECT id FROM nodes WHERE scope = ?1")?;
-        for nid in stmt
-            .query_map([id.as_str()], |row| row.get::<_, String>(0))?
-            .flatten()
-        {
-            touched.push(nid);
-        }
-        total += reassign_node_scopes(db, id, MAIN_SCOPE)?;
-    }
-    // Stray scopes not in manifest
-    let mut stmt = db.conn.prepare("SELECT id FROM nodes WHERE scope != ?1")?;
-    for nid in stmt
-        .query_map([MAIN_SCOPE], |row| row.get::<_, String>(0))?
-        .flatten()
-    {
-        touched.push(nid);
-    }
-    total += db.conn.execute(
-        "UPDATE nodes SET scope = ?1 WHERE scope != ?1",
-        rusqlite::params![MAIN_SCOPE],
-    )?;
-    touched.sort();
-    touched.dedup();
-    for nid in &touched {
-        db.set_node_scope(nid, MAIN_SCOPE)?;
-    }
+    let touched: Vec<String> = {
+        let mut stmt = db.conn.prepare("SELECT id FROM nodes WHERE scope != ?1")?;
+        let rows = stmt
+            .query_map([MAIN_SCOPE], |row| row.get(0))?
+            .filter_map(|r| r.ok())
+            .collect();
+        rows
+    };
+    let total = touched.len();
+    let updates: Vec<(&str, &str)> = touched
+        .iter()
+        .map(|nid| (nid.as_str(), MAIN_SCOPE))
+        .collect();
+    db.set_node_scopes_batch(&updates, false)?;
     let mut m = disable_multi(workspace, true)?;
     m.mode = BrainMode::Single;
     save_manifest(workspace, &m)?;
@@ -863,23 +853,26 @@ pub struct ReconcileReport {
 /// Run after `enable` / `add` / `attach` / moving roots, or when doctor reports orphans.
 pub fn reconcile_scopes(workspace: &Path, db: &Database) -> Result<ReconcileReport> {
     let m = load_manifest(workspace)?;
-    let mut updated = 0usize;
     let mut unchanged = 0usize;
-    let mut stmt = db.conn.prepare("SELECT id, file_path, scope FROM nodes")?;
-    let rows: Vec<(String, Option<String>, String)> = stmt
-        .query_map([], |row| {
-            Ok((
-                row.get(0)?,
-                row.get(1)?,
-                row.get::<_, Option<String>>(2)?
-                    .unwrap_or_else(|| MAIN_SCOPE.to_string()),
-            ))
-        })?
-        .filter_map(|r| r.ok())
-        .collect();
+    let rows: Vec<(String, Option<String>, String)> = {
+        let mut stmt = db.conn.prepare("SELECT id, file_path, scope FROM nodes")?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get::<_, Option<String>>(2)?
+                        .unwrap_or_else(|| MAIN_SCOPE.to_string()),
+                ))
+            })?
+            .filter_map(|r| r.ok())
+            .collect();
+        rows
+    };
 
     let known: BTreeSet<String> = m.all_scope_ids().into_iter().collect();
     let mut orphan_scopes: BTreeSet<String> = BTreeSet::new();
+    let mut pending: Vec<(String, String)> = Vec::new();
 
     for (id, file_path, old_scope) in rows {
         let expected = if !m.is_multi() {
@@ -910,11 +903,19 @@ pub fn reconcile_scopes(workspace: &Path, db: &Database) -> Result<ReconcileRepo
         }
 
         if expected != old_scope {
-            db.set_node_scope(&id, &expected)?;
-            updated += 1;
+            pending.push((id, expected));
         } else {
             unchanged += 1;
         }
+    }
+
+    let updated = pending.len();
+    if !pending.is_empty() {
+        let refs: Vec<(&str, &str)> = pending
+            .iter()
+            .map(|(id, sc)| (id.as_str(), sc.as_str()))
+            .collect();
+        db.set_node_scopes_batch(&refs, m.is_multi())?;
     }
 
     Ok(ReconcileReport {
@@ -1769,5 +1770,81 @@ edition = "2021"
         let counts = count_nodes_by_scope(brain.database()).unwrap();
         assert!(counts.get("alpha").copied().unwrap_or(0) >= 1);
         assert!(counts.get("beta").copied().unwrap_or(0) >= 1);
+    }
+    #[test]
+    fn absorb_all_to_main_clears_scope_tags_and_preserves_fts() {
+        let dir = tempdir().unwrap();
+        let ws = dir.path();
+        fs::create_dir_all(ws.join("alpha")).unwrap();
+        fs::create_dir_all(ws.join("beta")).unwrap();
+        fs::write(
+            ws.join("alpha/a.md"),
+            "# Alpha
+
+Alpha unique body.
+",
+        )
+        .unwrap();
+        fs::write(
+            ws.join("beta/b.md"),
+            "# Beta
+
+Beta unique body.
+",
+        )
+        .unwrap();
+
+        let mut brain = crate::Brain::create(ws).unwrap();
+        enable_multi(ws, false).unwrap();
+        add_scope(ws, "alpha", &["alpha".into()], &[], ScopeSource::Manual).unwrap();
+        add_scope(ws, "beta", &["beta".into()], &[], ScopeSource::Manual).unwrap();
+        brain.sync().unwrap();
+
+        let rep = absorb_all_to_main(ws, brain.database()).unwrap();
+        assert_eq!(rep.nodes_reassigned, 2);
+        let db = brain.database();
+        assert_eq!(db.count_fts_rows().unwrap(), db.count_nodes().unwrap());
+        assert_eq!(db.search_fts("unique").unwrap().len(), 2);
+        for node in db.get_all_nodes().unwrap() {
+            assert_eq!(node.scope, MAIN_SCOPE);
+            assert!(
+                !db.get_tags_for(&node.id)
+                    .unwrap()
+                    .iter()
+                    .any(|t| t.starts_with("scope:")),
+                "stale scope tag left on {}",
+                node.id
+            );
+        }
+    }
+
+    #[test]
+    fn reconcile_scopes_batches_many_nodes_and_preserves_fts() {
+        let dir = tempdir().unwrap();
+        let ws = dir.path();
+        fs::create_dir_all(ws.join("sub")).unwrap();
+        for i in 0..25 {
+            fs::write(
+                ws.join(format!("sub/n{i:02}.md")),
+                format!("---\ntags: [keep]\n---\n# Note {i}\n\nUnique token_{i:02}.\n"),
+            )
+            .unwrap();
+        }
+        let mut brain = crate::Brain::create(ws).unwrap();
+        brain.sync().unwrap();
+
+        enable_multi(ws, false).unwrap();
+        add_scope(ws, "sub", &["sub".into()], &[], ScopeSource::Manual).unwrap();
+        let rep = reconcile_scopes(ws, brain.database()).unwrap();
+        assert_eq!(rep.updated, 25);
+
+        let db = brain.database();
+        assert_eq!(db.count_fts_rows().unwrap(), 25);
+        assert_eq!(db.search_fts("token_12").unwrap().len(), 1);
+        for node in db.get_all_nodes().unwrap() {
+            assert_eq!(node.scope, "sub");
+            let tags = db.get_tags_for(&node.id).unwrap();
+            assert!(tags.contains(&"scope:sub".to_string()));
+        }
     }
 }
