@@ -20,6 +20,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `scopes import` no longer rewrites WikiLinks inside code samples: fenced blocks opened with
+  backticks or tildes (also when indented or longer than three characters) and inline code. Copies made by an
+  earlier import keep their rewritten samples until the import is run again with `--force`.
 - WikiLinks and `symbol:` references inside a `~~~` fence, a fence indented by up to 3 spaces, or a
   fence longer than three backticks are no longer treated as links, and `links --apply` no longer
   rewrites them. A backtick with no matching backtick, as in "It`s", no longer hides the links after
