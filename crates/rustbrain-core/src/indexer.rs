@@ -23,6 +23,9 @@ use chrono::Utc;
 use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
+#[path = "alias_restore.rs"]
+mod alias_restore;
+
 /// Indexes a workspace directory into a [`Database`].
 pub struct WorkspaceIndexer {
     db: Database,
@@ -118,7 +121,10 @@ impl WorkspaceIndexer {
     ///
     /// Nodes indexed by an earlier run are removed when their file was deleted,
     /// renamed or newly ignored, or when their Rust symbol is gone. Links that
-    /// pointed at them are resolved again and become pending if nothing matches.
+    /// pointed at them are resolved again. An alias that a removed node had taken
+    /// over from another node goes back to a surviving node that still declares
+    /// it (the one with the smallest id if there are several). Links that match
+    /// nothing become pending.
     /// Nodes that came from a bundle import are kept, as are nodes of files that
     /// exist but failed to index.
     pub fn index_workspace(&self) -> Result<SyncStats> {
@@ -199,7 +205,9 @@ impl WorkspaceIndexer {
             return Ok(());
         }
 
-        let pruned = self.db.prune_indexed_nodes(&missing)?;
+        let pruned = self.db.prune_indexed_nodes(&missing, |conn, released| {
+            self.restore_released_aliases(conn, released, log, stats)
+        })?;
         if pruned.removed == 0 {
             return Ok(());
         }
@@ -519,50 +527,14 @@ impl WorkspaceIndexer {
 
         // Also register file stem and title as aliases for link resolution.
         let mut extra_aliases = aliases.clone();
-        if let Some(stem) = Path::new(&node.file_path.as_deref().unwrap_or(""))
-            .file_stem()
-            .and_then(|s| s.to_str())
-        {
-            extra_aliases.push(stem.to_string());
-        }
-        extra_aliases.push(title.clone());
-        if let Some(h) = hub {
-            for a in h.aliases() {
-                extra_aliases.push((*a).to_string());
-            }
-            if h == crate::hubs::ProjectHub::Readme {
-                if let Some(name) = self.workspace.file_name().and_then(|n| n.to_str()) {
-                    extra_aliases.push(name.to_string());
-                }
-            }
-            if h == crate::hubs::ProjectHub::Changelog {
-                // Recent SemVer labels from Keep a Changelog headings → FTS aliases.
-                for v in crate::hubs::changelog_version_aliases(body, 8) {
-                    extra_aliases.push(v);
-                }
-            }
-            // Plan hub aliases include overall status for resolution (e.g. "in_progress").
-            if matches!(
-                h,
-                crate::hubs::ProjectHub::Roadmap | crate::hubs::ProjectHub::Backlog
-            ) {
-                if let Some(st) = fm_status
-                    .as_deref()
-                    .and_then(crate::plan_status::PlanStatus::parse)
-                {
-                    extra_aliases.push(st.as_str().to_string());
-                }
-            }
-        }
-        if node_type == NodeType::Plan {
-            if let Some(st) = fm_status
-                .as_deref()
-                .and_then(crate::plan_status::PlanStatus::parse)
-            {
-                extra_aliases.push(st.as_str().to_string());
-                extra_aliases.push(format!("status:{}", st.as_str()));
-            }
-        }
+        alias_restore::append_markdown_aliases(
+            &mut extra_aliases,
+            &self.workspace,
+            &node,
+            hub,
+            body,
+            fm_status.as_deref(),
+        );
 
         self.db.with_transaction(|conn| {
             let is_new = self.db.insert_node_on(conn, &node)?;
@@ -817,14 +789,11 @@ impl WorkspaceIndexer {
                 };
 
                 // Aliases for resolution: bare name, Type::method, full path.
-                let mut aliases = vec![anchor.symbol_name.clone()];
-                if let Some((_, method)) = anchor.symbol_name.split_once("::") {
-                    aliases.push(method.to_string());
-                }
-                aliases.push(format!(
-                    "{}::{}::{}",
-                    anchor.crate_name, anchor.module_path, anchor.symbol_name
-                ));
+                let aliases = alias_restore::symbol_aliases(
+                    &anchor.crate_name,
+                    &anchor.module_path,
+                    &anchor.symbol_name,
+                );
 
                 let fts_body = format!(
                     "{} {} {} {}",
@@ -1665,6 +1634,253 @@ impl StorageEngine {
                 ("docs/a".to_string(), "docs/consensus/raft".to_string()),
                 ("docs/consensus/raft".to_string(), "docs/a".to_string()),
             ]
+        );
+    }
+
+    #[cfg(feature = "obsidian")]
+    #[test]
+    fn alias_returns_to_another_note_when_its_owner_is_deleted() {
+        let dir = tempdir().unwrap();
+        let mut stats = SyncStats::default();
+        let ix = indexer_at(dir.path());
+        write(
+            dir.path(),
+            "docs/original.md",
+            "---\naliases: [Shared Name]\n---\n# Original\nFirst note.\n",
+        );
+        ix.index_workspace().unwrap();
+        write(
+            dir.path(),
+            "docs/temporary.md",
+            "---\naliases: [Shared Name]\n---\n# Temporary\nSecond note.\n",
+        );
+        ix.index_markdown_file(&dir.path().join("docs/temporary.md"), &mut stats)
+            .unwrap();
+        write(
+            dir.path(),
+            "docs/linker.md",
+            "# Linker\nSee [[Shared Name]].\n",
+        );
+        ix.index_workspace().unwrap();
+
+        let db = ix.database();
+        let owner = || {
+            db.link_resolution_maps()
+                .unwrap()
+                .1
+                .get("shared name")
+                .cloned()
+        };
+        let targets = || {
+            db.get_all_edges()
+                .unwrap()
+                .into_iter()
+                .filter(|e| e.source_id == "docs/linker")
+                .map(|e| e.target_id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(owner().as_deref(), Some("docs/temporary"));
+        assert_eq!(targets(), ["docs/temporary"]);
+
+        std::fs::remove_file(dir.path().join("docs/temporary.md")).unwrap();
+        let synced = ix.index_workspace().unwrap();
+        assert_eq!(owner().as_deref(), Some("docs/original"));
+        assert_eq!(targets(), ["docs/original"]);
+        assert_eq!(synced.edges_pending, 0);
+    }
+
+    #[test]
+    fn shared_titles_and_stems_return_in_a_stable_order_after_removal() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        let ix = indexer_at(root);
+        let mut stats = SyncStats::default();
+        write(root, "b/overview.md", "# Shared Topic\nSecond survivor.\n");
+        write(root, "a/overview.md", "# Shared Topic\nFirst survivor.\n");
+        write(
+            root,
+            "a/untouched.md",
+            "# Untouched\nKeeps its own names.\n",
+        );
+        ix.index_workspace().unwrap();
+
+        write(root, "z/overview.md", "# Shared Topic\nTemporary note.\n");
+        ix.index_markdown_file(&root.join("z/overview.md"), &mut stats)
+            .unwrap();
+        let aliases = || ix.database().link_resolution_maps().unwrap().1;
+        assert_eq!(aliases()["shared topic"], "z/overview");
+        assert_eq!(aliases()["overview"], "z/overview");
+
+        // Ignoring the owner removes it just like deleting it does.
+        write(root, ".rustbrainignore", "z/\n");
+        let ix = indexer_at(root);
+        ix.index_workspace().unwrap();
+        let aliases = || ix.database().link_resolution_maps().unwrap().1;
+        let restored = aliases();
+        assert_eq!(restored["shared topic"], "a/overview");
+        assert_eq!(restored["overview"], "a/overview");
+        assert_eq!(restored["untouched"], "a/untouched");
+
+        // A note that already took the names before pruning keeps them.
+        write(root, "c/overview.md", "# Shared Topic\nNew owner.\n");
+        ix.index_workspace().unwrap();
+        assert_eq!(aliases()["shared topic"], "c/overview");
+        std::fs::rename(root.join("c/overview.md"), root.join("d.md")).unwrap();
+        write(root, "d.md", "# Shared Topic\nMoved owner.\n");
+        ix.index_workspace().unwrap();
+        assert_eq!(aliases()["shared topic"], "d");
+        assert_eq!(aliases()["overview"], "a/overview");
+
+        std::fs::remove_file(root.join("a/untouched.md")).unwrap();
+        ix.index_workspace().unwrap();
+        assert!(!aliases().contains_key("untouched"));
+    }
+
+    #[cfg(feature = "obsidian")]
+    #[test]
+    fn hub_and_plan_aliases_return_after_the_owner_is_deleted() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        let ix = indexer_at(root);
+        let mut stats = SyncStats::default();
+        write(
+            root,
+            "CHANGELOG.md",
+            "# Changelog\n\n## [1.2.3] - 2026-01-01\nRelease notes body.\n",
+        );
+        write(
+            root,
+            "docs/work.md",
+            "\u{feff}---\nnode_type: plan\nstatus: blocked\naliases: [Current Work]\n---\n# Work\nPlan body.\n",
+        );
+        ix.index_workspace().unwrap();
+        write(
+            root,
+            "docs/temporary.md",
+            "---\naliases: [keepachangelog, 1.2.3, status:blocked, blocked, Current Work]\n---\n# Temporary\nTakes the names.\n",
+        );
+        ix.index_markdown_file(&root.join("docs/temporary.md"), &mut stats)
+            .unwrap();
+        let aliases = || ix.database().link_resolution_maps().unwrap().1;
+        let names = [
+            ("keepachangelog", "changelog"),
+            ("1.2.3", "changelog"),
+            ("status:blocked", "docs/work"),
+            ("blocked", "docs/work"),
+            ("current work", "docs/work"),
+        ];
+        for (name, _) in names {
+            assert_eq!(aliases()[name], "docs/temporary", "{name}");
+        }
+
+        std::fs::remove_file(root.join("docs/temporary.md")).unwrap();
+        ix.index_workspace().unwrap();
+        for (name, expected) in names {
+            assert_eq!(
+                aliases().get(name).map(String::as_str),
+                Some(expected),
+                "{name}"
+            );
+        }
+    }
+
+    #[cfg(all(feature = "ast", feature = "obsidian"))]
+    #[test]
+    fn symbol_aliases_and_note_aliases_return_when_the_other_is_deleted() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        let ix = indexer_at(root);
+        let mut stats = SyncStats::default();
+        write(
+            root,
+            "Cargo.toml",
+            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n",
+        );
+        write(
+            root,
+            "src/lib.rs",
+            "pub struct Engine;\n\nimpl Engine {\n    pub fn start(&self) {}\n}\n",
+        );
+        ix.index_workspace().unwrap();
+        let aliases = || ix.database().link_resolution_maps().unwrap().1;
+        let before = aliases();
+        let names: Vec<String> = before
+            .iter()
+            .filter(|(_, id)| {
+                id.starts_with("symbol/") && (id.ends_with("Engine") || id.ends_with("start"))
+            })
+            .map(|(name, _)| name.clone())
+            .collect();
+        assert!(names.iter().any(|n| n == "engine"), "{before:?}");
+        assert!(names.iter().any(|n| n == "start"), "{before:?}");
+
+        let yaml = serde_json::to_string(&names).unwrap();
+        let note = format!("---\naliases: {yaml}\n---\n# Engine notes\nTakes symbol names.\n");
+        write(root, "docs/engine-notes.md", &note);
+        ix.index_markdown_file(&root.join("docs/engine-notes.md"), &mut stats)
+            .unwrap();
+        for name in &names {
+            assert_eq!(aliases()[name], "docs/engine-notes", "{name}");
+        }
+        std::fs::remove_file(root.join("docs/engine-notes.md")).unwrap();
+        ix.index_workspace().unwrap();
+        for name in &names {
+            assert_eq!(aliases().get(name), before.get(name), "{name}");
+        }
+
+        // The other direction: the code takes the name, then the code is deleted.
+        write(root, "docs/engine-notes.md", &note);
+        ix.index_workspace().unwrap();
+        write(
+            root,
+            "src/lib.rs",
+            "/// Powers the demo.\npub struct Engine;\n\nimpl Engine {\n    pub fn start(&self) {}\n}\n",
+        );
+        ix.index_workspace().unwrap();
+        assert!(aliases()["engine"].starts_with("symbol/"));
+        std::fs::remove_file(root.join("src/lib.rs")).unwrap();
+        ix.index_workspace().unwrap();
+        for name in &names {
+            assert_eq!(
+                aliases().get(name).map(String::as_str),
+                Some("docs/engine-notes"),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn failed_alias_restore_rolls_back_the_removal_and_retries() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        let ix = indexer_at(root);
+        let mut stats = SyncStats::default();
+        write(root, "docs/original.md", "# Shared Topic\nFirst note.\n");
+        ix.index_workspace().unwrap();
+        write(root, "docs/temporary.md", "# Shared Topic\nSecond note.\n");
+        ix.index_markdown_file(&root.join("docs/temporary.md"), &mut stats)
+            .unwrap();
+        std::fs::remove_file(root.join("docs/temporary.md")).unwrap();
+
+        let db = ix.database();
+        db.conn
+            .execute_batch(
+                "CREATE TRIGGER fail_alias_restore BEFORE INSERT ON node_aliases
+                 BEGIN SELECT RAISE(ABORT, 'cannot restore alias'); END;",
+            )
+            .unwrap();
+        assert!(ix.index_workspace().is_err());
+        assert!(db.get_node("docs/temporary").unwrap().is_some());
+
+        db.conn
+            .execute_batch("DROP TRIGGER fail_alias_restore;")
+            .unwrap();
+        ix.index_workspace().unwrap();
+        assert!(db.get_node("docs/temporary").unwrap().is_none());
+        let aliases = db.link_resolution_maps().unwrap().1;
+        assert_eq!(
+            aliases.get("shared topic").map(String::as_str),
+            Some("docs/original")
         );
     }
 
