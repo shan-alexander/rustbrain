@@ -20,6 +20,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- When `sync` removes a deleted, renamed or ignored note or symbol, the aliases it owned go back
+  to another surviving note or symbol that still uses them, in the same transaction. Before, a
+  shared frontmatter alias was lost until that other note changed. If several remaining nodes use
+  the alias, the one with the smallest id gets it.
+
 - WikiLinks and `symbol:` references inside a `~~~` fence, a fence indented by up to 3 spaces, or a
   fence longer than three backticks are no longer treated as links, and `links --apply` no longer
   rewrites them. A backtick with no matching backtick, as in "It`s", no longer hides the links after

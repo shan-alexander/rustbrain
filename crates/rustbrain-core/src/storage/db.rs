@@ -743,7 +743,17 @@ impl Database {
     /// candidates without text are imported nodes and are left alone. Sources of
     /// authored links into the deleted nodes lose their content hash, so the next
     /// index pass reads their links again even if this process stops first.
-    pub(crate) fn prune_indexed_nodes(&self, candidates: &[String]) -> Result<PrunedNodes> {
+    ///
+    /// In that same transaction, `restore` receives the aliases whose owner was
+    /// deleted and assigns them to surviving nodes that still declare them.
+    pub(crate) fn prune_indexed_nodes<F>(
+        &self,
+        candidates: &[String],
+        restore: F,
+    ) -> Result<PrunedNodes>
+    where
+        F: FnOnce(&Connection, &HashSet<String>) -> Result<()>,
+    {
         self.with_transaction(|conn| {
             conn.execute_batch(
                 "CREATE TEMP TABLE IF NOT EXISTS stale_nodes (
@@ -788,6 +798,15 @@ impl Database {
                 }
             }
 
+            let released: HashSet<String> = {
+                let mut stmt = conn.prepare(
+                    "SELECT alias FROM node_aliases
+                     WHERE node_id IN (SELECT id FROM temp.stale_nodes)",
+                )?;
+                let rows = stmt.query_map([], |row| row.get(0))?;
+                rows.collect::<rusqlite::Result<_>>()?
+            };
+
             conn.execute(
                 "DELETE FROM node_fts WHERE node_id IN (SELECT id FROM temp.stale_nodes)",
                 [],
@@ -805,6 +824,7 @@ impl Database {
                 [],
             )?;
             conn.execute_batch("DELETE FROM temp.stale_nodes;")?;
+            restore(conn, &released)?;
             Ok(PrunedNodes {
                 removed,
                 link_sources,

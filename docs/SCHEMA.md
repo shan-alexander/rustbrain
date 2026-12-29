@@ -66,7 +66,10 @@ Index: `idx_nodes_scope` on `scope`.
 | alias | TEXT PK | Lowercased |
 | node_id | TEXT | FK → nodes CASCADE |
 
-Used for WikiLink resolution (`[[Raft]]` → node id).
+Used for WikiLink resolution (`[[Raft]]` → node id). The last indexed node that declares an alias
+owns it. When `sync` removes that node, the other surviving nodes' aliases are derived again from
+their files and stored symbols, in the same transaction. The smallest node id among those that
+declare a released alias gets it; an alias nobody else declares is removed.
 
 ## pending_links
 

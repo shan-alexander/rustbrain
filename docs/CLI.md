@@ -250,8 +250,10 @@ Also indexes **rustdoc WikiLinks**: `/// See [[docs/adr/…]]` creates `doc_link
 from the symbol node to the note (bidirectional graph with note-side `symbol:…` anchors).
 
 Notes and symbols whose file was deleted, renamed or newly ignored are removed from the
-brain, and the count is printed to stderr. Links that pointed at them are resolved again and
-become pending if nothing matches. Nodes from `import` (`.brainbundle`) are kept.
+brain, and the count is printed to stderr. Aliases that a removed node owned go back to a
+surviving note or symbol that still declares them; if several do, the smallest node id gets the
+alias. Links that pointed at removed nodes are resolved again and become pending if nothing
+matches. Nodes from `import` (`.brainbundle`) are kept.
 
 Reports `file_errors=N` when individual files fail (does not abort the whole walk).
 
