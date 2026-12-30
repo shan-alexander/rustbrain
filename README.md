@@ -285,6 +285,7 @@ pub struct ParqApp { /* … */ }
 **Plan status tokens (after sync):** `status:backlog`, `status:in_progress`, `status:qa`, `status:done`, `status:cancelled`, `status:blocked` (`undone` is a legacy alias for blocked).
 
 - **WikiLinks:** `[[Note]]`, `[[Note#H]]`, `[[Note\|Alias]]` (skipped in fences)  
+  - Tables: `[[Note\|Alias]]` is read the same way as `[[Note|Alias]]`.
 - **Code anchors:** `symbol:Name` → `anchors`  
 - **Rustdoc:** `[[docs/…]]` → `doc_links`
 

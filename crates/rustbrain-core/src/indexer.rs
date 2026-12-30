@@ -2083,4 +2083,55 @@ impl StorageEngine {
         }
         assert_eq!((stats.edges_created, stats.edges_pending), (1, 0));
     }
+
+    #[cfg(feature = "obsidian")]
+    #[test]
+    fn indexes_escaped_wikilinks_in_tables() {
+        let dir = tempdir().unwrap();
+        std::fs::write(dir.path().join("raft.md"), "# Raft\n\nDetails.\n").unwrap();
+        std::fs::write(
+            dir.path().join("table.md"),
+            concat!(
+                "# Table\n\n",
+                "| Topic | Other |\n",
+                "| --- | --- |\n",
+                r"| [[raft\|Consensus]] | [[later\|Later note]] |",
+                "\n",
+            ),
+        )
+        .unwrap();
+        let brain = dir.path().join(".brain");
+        std::fs::create_dir_all(&brain).unwrap();
+        let db = Database::open(brain.join("db.sqlite")).unwrap();
+        let indexer = WorkspaceIndexer::new(db, dir.path());
+        indexer.index_workspace().unwrap();
+
+        let db = indexer.database();
+        let edges = || -> Vec<String> {
+            db.conn
+                .prepare(
+                    "SELECT target_id FROM edges WHERE source_id = 'table' \
+                     AND relation_type = 'relates_to' ORDER BY target_id",
+                )
+                .unwrap()
+                .query_map([], |r| r.get(0))
+                .unwrap()
+                .collect::<std::result::Result<Vec<_>, _>>()
+                .unwrap()
+        };
+        let pending: Vec<String> = db
+            .conn
+            .prepare("SELECT raw_target FROM pending_links WHERE source_id = 'table'")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(edges(), vec!["raft"]);
+        assert_eq!(pending, vec!["later"]);
+
+        std::fs::write(dir.path().join("later.md"), "# Later\n").unwrap();
+        indexer.index_workspace().unwrap();
+        assert_eq!(edges(), vec!["later", "raft"]);
+    }
 }
