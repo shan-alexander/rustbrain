@@ -1052,8 +1052,8 @@ fn plan_pending_for_file(
             }
             matched += 1;
             let new_link = normalize_wikilink(&sp.link, &target_id, &p.raw_target);
-            let after = new_link.to_markdown();
             let before = content[sp.start..sp.end].to_string();
+            let after = new_link.to_markdown_replacing(&before);
             if before == after {
                 edits.push(ApplyEdit {
                     tier: ApplyTier::Skip,
@@ -2430,5 +2430,46 @@ mod tests {
                 && e.target_id.as_deref() == Some("docs/concepts/raft")
         });
         assert!(boosted, "edits={:?}", report.edits);
+    }
+
+    #[test]
+    fn write_preserves_escaped_pipes_in_table_wikilinks() {
+        let (_dir, db, ws) = setup();
+        let path = ws.join("docs/concepts/raft.md");
+        fs::write(
+            &path,
+            concat!(
+                "# Raft\n\n",
+                "| Link | Section | Canonical |\n",
+                "| --- | --- | --- |\n",
+                r"| [[LogCompaction\|Compact]] | [[LogCompaction#Steps\|Steps]] | [[docs/concepts/logcompaction\|Same]] |",
+                "\n\nOutside: [[LogCompaction|Compact]].\n",
+            ),
+        )
+        .unwrap();
+        apply_links(
+            &ws,
+            &db,
+            &ApplyOptions {
+                write: true,
+                dry_run: false,
+                sync_after: false,
+                ..ApplyOptions::default()
+            },
+        )
+        .unwrap();
+        let body = fs::read_to_string(&path).unwrap();
+        assert!(
+            body.contains(concat!(
+                r"| [[docs/concepts/logcompaction\|Compact]] | ",
+                r"[[docs/concepts/logcompaction#Steps\|Steps]] | ",
+                r"[[docs/concepts/logcompaction\|Same]] |",
+            )),
+            "body={body}"
+        );
+        assert!(
+            body.contains("Outside: [[docs/concepts/logcompaction|Compact]]."),
+            "body={body}"
+        );
     }
 }

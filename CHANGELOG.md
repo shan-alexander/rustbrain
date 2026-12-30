@@ -20,6 +20,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- WikiLinks in Obsidian tables that escape the alias separator (`[[Note\|Alias]]`) now link to the
+  right note. Before, the backslash was read as part of the target and the link stayed pending.
+  `links --apply` keeps the escaped separator, and `scopes import` now rewrites these links
+  correctly. Notes indexed before this fix get the missing links when they are edited and synced,
+  or when the brain is rebuilt.
+
 - WikiLinks and `symbol:` references inside a `~~~` fence, a fence indented by up to 3 spaces, or a
   fence longer than three backticks are no longer treated as links, and `links --apply` no longer
   rewrites them. A backtick with no matching backtick, as in "It`s", no longer hides the links after

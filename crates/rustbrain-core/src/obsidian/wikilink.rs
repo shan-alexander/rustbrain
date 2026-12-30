@@ -18,10 +18,23 @@ pub struct WikiLink {
 impl WikiLink {
     /// Format as standard Obsidian markdown.
     pub fn to_markdown(&self) -> String {
+        self.format_with_separator("|")
+    }
+
+    /// Format this link as a replacement for `original`, keeping an escaped alias
+    /// separator so that a Markdown table keeps its columns.
+    pub(crate) fn to_markdown_replacing(&self, original: &str) -> String {
+        let escaped = original
+            .split_once('|')
+            .is_some_and(|(left, _)| left.ends_with('\\'));
+        self.format_with_separator(if escaped { r"\|" } else { "|" })
+    }
+
+    fn format_with_separator(&self, sep: &str) -> String {
         match (&self.section, &self.display_alias) {
-            (Some(sec), Some(alias)) => format!("[[{}#{}|{}]]", self.target_node, sec, alias),
+            (Some(sec), Some(alias)) => format!("[[{}#{}{sep}{}]]", self.target_node, sec, alias),
             (Some(sec), None) => format!("[[{}#{}]]", self.target_node, sec),
-            (None, Some(alias)) => format!("[[{}|{}]]", self.target_node, alias),
+            (None, Some(alias)) => format!("[[{}{sep}{}]]", self.target_node, alias),
             (None, None) => format!("[[{}]]", self.target_node),
         }
     }
@@ -41,6 +54,20 @@ pub struct WikiLinkSpan {
 }
 
 /// Extract all WikiLinks from markdown, skipping fenced and inline code.
+///
+/// Both `[[Note|Alias]]` and the escaped form used in Obsidian tables,
+/// `[[Note\|Alias]]`, refer to `Note` with the display alias `Alias`.
+///
+/// # Examples
+///
+/// ```
+/// use rustbrain_core::extract_wikilinks;
+///
+/// let links = extract_wikilinks(r"| [[docs/raft#Leaders\|Raft]] |");
+/// assert_eq!(links[0].target_node, "docs/raft");
+/// assert_eq!(links[0].section.as_deref(), Some("Leaders"));
+/// assert_eq!(links[0].display_alias.as_deref(), Some("Raft"));
+/// ```
 pub fn extract_wikilinks(markdown: &str) -> Vec<WikiLink> {
     extract_wikilink_spans(markdown)
         .into_iter()
@@ -70,9 +97,14 @@ pub fn extract_wikilink_spans(markdown: &str) -> Vec<WikiLinkSpan> {
                 let inner = &markdown[start..start + rel_end];
                 let end = start + rel_end + 2;
                 if !inner.trim().is_empty() && !inner.contains('\n') {
-                    let mut alias_parts = inner.splitn(2, '|');
-                    let target_and_sec = alias_parts.next().unwrap_or("").trim();
-                    let display_alias = alias_parts.next().map(|s| s.trim().to_string());
+                    let (target_and_sec, display_alias) = match inner.split_once('|') {
+                        Some((left, alias)) => {
+                            // Obsidian tables escape the separator before the alias.
+                            let left = left.strip_suffix('\\').unwrap_or(left);
+                            (left.trim(), Some(alias.trim().to_string()))
+                        }
+                        None => (inner, None),
+                    };
 
                     let mut sec_parts = target_and_sec.splitn(2, '#');
                     let target_node = sec_parts.next().unwrap_or("").trim().to_string();
@@ -155,5 +187,35 @@ mod tests {
         assert_eq!(spans.len(), 1);
         assert_eq!(&text[spans[0].start..spans[0].end], "[[foo|Foo]]");
         assert_eq!(spans[0].link.to_markdown(), "[[foo|Foo]]");
+    }
+
+    #[test]
+    fn extracts_escaped_table_aliases() {
+        let text = concat!(
+            "| Link | Section | Embedded |\r\n",
+            "| --- | --- | --- |\r\n",
+            r"| [[docs/raft\|Raft]] | [[docs/raft#Leaders\|Élection]] | ![[docs/raft\|図 \| two\|alias]] |",
+        );
+        let spans = extract_wikilink_spans(text);
+        assert_eq!(spans.len(), 3);
+        assert_eq!(spans[0].link.target_node, "docs/raft");
+        assert_eq!(spans[0].link.section, None);
+        assert_eq!(spans[0].link.display_alias.as_deref(), Some("Raft"));
+        assert_eq!(spans[1].link.target_node, "docs/raft");
+        assert_eq!(spans[1].link.section.as_deref(), Some("Leaders"));
+        assert_eq!(spans[1].link.display_alias.as_deref(), Some("Élection"));
+        assert_eq!(spans[2].link.target_node, "docs/raft");
+        assert_eq!(&text[spans[0].start..spans[0].end], r"[[docs/raft\|Raft]]");
+
+        assert_eq!(
+            spans[2].link.display_alias.as_deref(),
+            Some(r"図 \| two\|alias")
+        );
+
+        let more =
+            extract_wikilinks(r"[[ Raft \| Yes ]] [[\|Empty]] [[#Local\|Local]] `[[Code\|Code]]`");
+        assert_eq!(more.len(), 1);
+        assert_eq!(more[0].target_node, "Raft");
+        assert_eq!(more[0].display_alias.as_deref(), Some("Yes"));
     }
 }

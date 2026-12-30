@@ -1339,7 +1339,11 @@ fn find_wikilink_end(bytes: &[u8], start: usize) -> Option<usize> {
 fn rewrite_wikilink_inner(inner: &str, dest_prefix: &str) -> String {
     // [[target]], [[target|alias]], [[target#sec]], [[target#sec|alias]]
     let (target_part, rest) = if let Some((t, a)) = inner.split_once('|') {
-        (t, Some(format!("|{a}")))
+        match t.strip_suffix('\\') {
+            // Keep the escaped separator used by Obsidian tables.
+            Some(t) => (t, Some(format!(r"\|{a}"))),
+            None => (t, Some(format!("|{a}"))),
+        }
     } else {
         (inner, None)
     };
@@ -1846,5 +1850,18 @@ Beta unique body.
             let tags = db.get_tags_for(&node.id).unwrap();
             assert!(tags.contains(&"scope:sub".to_string()));
         }
+    }
+
+    #[test]
+    fn rewrite_wikilinks_handles_escaped_table_aliases() {
+        let src = concat!(
+            r"| [[note.md\|Note]] | [[docs/決定.md#Steps\|Étapes]] | ",
+            r"[[Bare Title\|Bare]] | [[readme\|Home]] |",
+        );
+        let expected = concat!(
+            r"| [[imported/note\|Note]] | [[imported/docs/決定#Steps\|Étapes]] | ",
+            r"[[Bare Title\|Bare]] | [[readme\|Home]] |",
+        );
+        assert_eq!(rewrite_wikilinks_for_import(src, "imported"), expected);
     }
 }
