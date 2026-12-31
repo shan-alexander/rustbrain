@@ -1273,6 +1273,9 @@ fn copy_markdown_tree(
 /// or look like hubs (`readme`, …) are left alone. Text outside rewritten targets is
 /// copied unchanged, including non-ASCII text.
 ///
+/// Links inside fenced code blocks (``` or ~~~) and inline code are left as written,
+/// matching the links that indexing extracts.
+///
 /// # Examples
 ///
 /// ```
@@ -1284,6 +1287,16 @@ fn copy_markdown_tree(
 ///     "Café — see [[docs/subbrains/foreign/docs/décision|naïve]] and [[Bare Title]]"
 /// );
 /// ```
+///
+/// ~~~~
+/// use rustbrain_core::rewrite_wikilinks_for_import;
+///
+/// let note = "~~~\n[[docs/example]]\n~~~\n[[docs/real]]";
+/// assert_eq!(
+///     rewrite_wikilinks_for_import(note, "imported"),
+///     "~~~\n[[docs/example]]\n~~~\n[[imported/docs/real]]"
+/// );
+/// ~~~~
 pub fn rewrite_wikilinks_for_import(content: &str, dest_prefix: &str) -> String {
     let dest_prefix = dest_prefix.trim_matches('/');
     if dest_prefix.is_empty() {
@@ -1295,15 +1308,14 @@ pub fn rewrite_wikilinks_for_import(content: &str, dest_prefix: &str) -> String 
     // ASCII delimiter, so slicing `content` there cannot split a UTF-8 character.
     let mut copied = 0;
     let mut i = 0;
-    let mut in_fence = false;
+    let mut code = crate::id::CodeScan::default();
     while i < bytes.len() {
-        // toggle ``` fences (line start)
-        if is_line_start(bytes, i) && bytes[i..].starts_with(b"```") {
-            in_fence = !in_fence;
-            i += 3;
+        // Leave code samples as written: the text is copied later from `copied`.
+        if let Some(next) = code.skip_code(bytes, i) {
+            i = next;
             continue;
         }
-        if !in_fence && bytes[i..].starts_with(b"[[") {
+        if bytes[i..].starts_with(b"[[") {
             if let Some(end) = find_wikilink_end(bytes, i + 2) {
                 out.push_str(&content[copied..i + 2]);
                 out.push_str(&rewrite_wikilink_inner(&content[i + 2..end], dest_prefix));
@@ -1316,10 +1328,6 @@ pub fn rewrite_wikilinks_for_import(content: &str, dest_prefix: &str) -> String 
     }
     out.push_str(&content[copied..]);
     out
-}
-
-fn is_line_start(bytes: &[u8], i: usize) -> bool {
-    i == 0 || bytes[i - 1] == b'\n'
 }
 
 fn find_wikilink_end(bytes: &[u8], start: usize) -> Option<usize> {
@@ -1505,6 +1513,66 @@ mod tests {
         assert_eq!(
             rewrite_wikilinks_for_import(src, "docs/subbrains/foreign"),
             expected
+        );
+    }
+
+    #[test]
+    fn rewrite_wikilinks_preserves_tilde_indented_and_long_fences() {
+        let cases = [
+            "~~~\n[[docs/日本.md]]\n~~~\n",
+            "  ~~~text\n[[docs/indented-tilde]]\n  ~~~\n",
+            "  ```text\n[[docs/indented]]\n  ```\n",
+            "````md\n```\n[[docs/inner]]\n```\n````\n",
+            "~~~\r\n[[docs/crlf]]\r\n~~~\r\n",
+        ];
+        for code in cases {
+            let src = format!("[[docs/before]]\n{code}[[docs/after.md]]");
+            let expected = format!(
+                "[[docs/subbrains/foreign/docs/before]]\n{code}[[docs/subbrains/foreign/docs/after]]"
+            );
+            assert_eq!(
+                rewrite_wikilinks_for_import(&src, "docs/subbrains/foreign"),
+                expected,
+                "{code:?}"
+            );
+        }
+        let unclosed = "~~~md\n[[docs/unclosed]]";
+        assert_eq!(rewrite_wikilinks_for_import(unclosed, "imported"), unclosed);
+    }
+
+    #[test]
+    fn rewrite_wikilinks_preserves_inline_code() {
+        let src = "Write `[[docs/a]]` or ``[[docs/b]] ` ``. It`s [[docs/c.md]].";
+        let expected = "Write `[[docs/a]]` or ``[[docs/b]] ` ``. It`s [[imported/docs/c]].";
+        assert_eq!(rewrite_wikilinks_for_import(src, "imported"), expected);
+    }
+
+    #[test]
+    fn import_brain_preserves_code_samples() {
+        let src = tempdir().unwrap();
+        let dst = tempdir().unwrap();
+        let code = "~~~markdown\n[[docs/example.md]]\n~~~\n";
+        let input = format!("{code}[[docs/example.md]]\n");
+        fs::write(src.path().join("note.md"), &input).unwrap();
+        let report = import_brain(
+            dst.path(),
+            src.path(),
+            &ImportBrainOptions {
+                into_scope: "foreign".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(report.files_copied, 1);
+        let copied =
+            fs::read_to_string(dst.path().join(&report.dest_root).join("note.md")).unwrap();
+        assert_eq!(
+            copied,
+            format!("{code}[[docs/subbrains/foreign/docs/example]]\n")
+        );
+        assert_eq!(
+            fs::read_to_string(src.path().join("note.md")).unwrap(),
+            input
         );
     }
 
