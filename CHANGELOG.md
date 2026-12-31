@@ -20,6 +20,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- An unclosed `[[` no longer hides a WikiLink on a following line, and extraction no longer skips
+  code fences between the two. WikiLinks still have to open and close on the same line. Notes
+  indexed before this fix are corrected when they are edited and synced, or when the brain is
+  rebuilt.
+
 - `scopes import` no longer rewrites WikiLinks inside code samples: fenced blocks opened with
   backticks or tildes (also when indented or longer than three characters) and inline code. Copies made by an
   earlier import keep their rewritten samples until the import is run again with `--force`.
