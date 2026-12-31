@@ -1629,6 +1629,29 @@ impl StorageEngine {
 
     #[cfg(feature = "obsidian")]
     #[test]
+    fn indexes_links_after_an_unclosed_link_on_an_earlier_line() {
+        let dir = tempdir().unwrap();
+        write(dir.path(), "docs/raft.md", "# Raft\n");
+        write(
+            dir.path(),
+            "docs/a.md",
+            "# A\nAn unfinished [[ note.\nSee [[docs/raft]] and [[docs/later]].\n",
+        );
+        let ix = indexer_at(dir.path());
+        let stats = ix.index_workspace().unwrap();
+        assert_eq!((stats.edges_created, stats.edges_pending), (1, 1));
+        assert_eq!(
+            links(&ix),
+            vec![(
+                "docs/a".to_string(),
+                "docs/raft".to_string(),
+                "relates_to".to_string()
+            )]
+        );
+    }
+
+    #[cfg(feature = "obsidian")]
+    #[test]
     fn links_follow_a_moved_note() {
         let dir = tempdir().unwrap();
         write(dir.path(), "docs/a.md", "# A\nSee [[raft]].\n");
