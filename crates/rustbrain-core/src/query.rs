@@ -50,7 +50,7 @@ pub struct QueryOptions {
     pub type_boosts: Vec<(NodeType, f32)>,
     /// If non-empty, only include these node types.
     pub include_types: Vec<NodeType>,
-    /// Exclude these node types after ranking (applied after include filter).
+    /// Exclude these node types (applied after include filter).
     pub exclude_types: Vec<NodeType>,
     /// Convenience: exclude [`NodeType::Symbol`] (typical for human CLI search).
     pub no_symbols: bool,
@@ -156,12 +156,75 @@ fn map_ranked_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<(Node, f32)> {
     ))
 }
 
+// Stored spellings accepted by `NodeType::parse`, including legacy aliases.
+// These are static SQL literals; user input is never interpolated into the filter.
+const STORED_TYPES: [(&str, NodeType); 21] = [
+    ("goal", NodeType::Goal),
+    ("adr", NodeType::Adr),
+    ("alternative", NodeType::Alternative),
+    ("concept", NodeType::Concept),
+    ("analysis", NodeType::Analysis),
+    ("analyses", NodeType::Analysis),
+    ("symbol", NodeType::Symbol),
+    ("reference", NodeType::Reference),
+    ("edge_case", NodeType::EdgeCase),
+    ("changelog", NodeType::Changelog),
+    ("change_log", NodeType::Changelog),
+    ("release_notes", NodeType::Changelog),
+    ("plan", NodeType::Plan),
+    ("roadmap", NodeType::Plan),
+    ("backlog", NodeType::Plan),
+    ("tasklist", NodeType::Plan),
+    ("task_list", NodeType::Plan),
+    ("todo", NodeType::Plan),
+    ("todos", NodeType::Plan),
+    ("task", NodeType::Plan),
+    ("tasks", NodeType::Plan),
+];
+
+impl QueryOptions {
+    /// Append an SQL equivalent of `allows`, so excluded nodes do not consume
+    /// candidate slots before the limit is applied.
+    fn append_type_filter(&self, sql: &mut String) {
+        if !self.no_symbols && self.include_types.is_empty() && self.exclude_types.is_empty() {
+            return;
+        }
+        // Unknown stored types are read as concepts.
+        let unknown_allowed = self.allows(&NodeType::Concept);
+        let mut listed = STORED_TYPES
+            .iter()
+            .filter(|(_, ty)| self.allows(ty) != unknown_allowed)
+            .peekable();
+        if listed.peek().is_none() {
+            if !unknown_allowed {
+                sql.push_str(" AND 0 ");
+            }
+            return;
+        }
+        sql.push_str(if unknown_allowed {
+            " AND n.node_type NOT IN ("
+        } else {
+            " AND n.node_type IN ("
+        });
+        for (i, (stored, _)) in listed.enumerate() {
+            if i > 0 {
+                sql.push(',');
+            }
+            sql.push('\'');
+            sql.push_str(stored);
+            sql.push('\'');
+        }
+        sql.push_str(") ");
+    }
+}
+
 impl Database {
     /// Ranked search combining FTS5 BM25 with tag, alias, title, and id boosts.
     ///
     /// Steps:
     /// 1. Prepare the query (tokenize, drop stopwords, OR multi-token MATCH)
-    /// 2. Collect BM25-ordered candidates (oversample by `2 × limit`)
+    /// 2. Apply scope and type filters, then collect BM25-ordered candidates
+    ///    (oversample by `2 × limit`, at least 50)
     /// 3. Apply additive boosts for title/id/tag/alias token hits + multi-token coverage
     /// 4. Apply multiplicative type priors from [`QueryOptions::type_boosts`]
     /// 5. Augment with pure tag/alias exact matches FTS may have missed
@@ -177,49 +240,33 @@ impl Database {
         // Oversample less when SQL already scope-filters; still 2× for type filters.
         let sql_limit = (opts.limit as i64).saturating_mul(2).max(50);
 
-        let (sql, bind_scope): (String, Option<(String, ScopeMainInclude, String)>) =
-            if let Some(ref want) = opts.scope {
-                let clause = match opts.scope_main {
-                    ScopeMainInclude::Strict => " AND n.scope = ?2 ".to_string(),
-                    ScopeMainInclude::HubsOnly => {
-                        " AND (n.scope = ?2 OR n.id IN ('readme','changelog','roadmap','backlog')) "
-                            .to_string()
-                    }
-                    ScopeMainInclude::AllMain => " AND (n.scope = ?2 OR n.scope = ?3) ".to_string(),
-                };
-                (
-                    format!(
-                        "SELECT n.id, n.node_type, n.title, n.file_path, n.symbol_hash, n.summary,
+        let mut sql = String::from(
+            "SELECT n.id, n.node_type, n.title, n.file_path, n.symbol_hash, n.summary,
                     n.content_hash, n.scope, n.created_at, n.updated_at,
                     bm25(node_fts) AS bm25_score
              FROM node_fts f
              JOIN nodes n ON n.id = f.node_id
-             WHERE node_fts MATCH ?1
-             {clause}
-             ORDER BY bm25_score
-             LIMIT ?{lim}",
-                        lim = if matches!(opts.scope_main, ScopeMainInclude::AllMain) {
-                            4
-                        } else {
-                            3
-                        }
-                    ),
-                    Some((want.clone(), opts.scope_main, opts.main_scope.clone())),
-                )
-            } else {
-                (
-                    "SELECT n.id, n.node_type, n.title, n.file_path, n.symbol_hash, n.summary,
-                    n.content_hash, n.scope, n.created_at, n.updated_at,
-                    bm25(node_fts) AS bm25_score
-             FROM node_fts f
-             JOIN nodes n ON n.id = f.node_id
-             WHERE node_fts MATCH ?1
-             ORDER BY bm25_score
-             LIMIT ?2"
-                        .to_string(),
-                    None,
-                )
-            };
+             WHERE node_fts MATCH ?1 ",
+        );
+        let bind_scope = opts
+            .scope
+            .as_deref()
+            .map(|want| (want, opts.scope_main, opts.main_scope.as_str()));
+        if opts.scope.is_some() {
+            sql.push_str(match opts.scope_main {
+                ScopeMainInclude::Strict => " AND n.scope = ?2 ",
+                ScopeMainInclude::HubsOnly => {
+                    " AND (n.scope = ?2 OR n.id IN ('readme','changelog','roadmap','backlog')) "
+                }
+                ScopeMainInclude::AllMain => " AND (n.scope = ?2 OR n.scope = ?3) ",
+            });
+        }
+        opts.append_type_filter(&mut sql);
+        sql.push_str(match &bind_scope {
+            None => " ORDER BY bm25_score LIMIT ?2",
+            Some((_, ScopeMainInclude::AllMain, _)) => " ORDER BY bm25_score LIMIT ?4",
+            Some(_) => " ORDER BY bm25_score LIMIT ?3",
+        });
 
         let mut stmt = self.conn.prepare(&sql)?;
         let rows = match &bind_scope {
@@ -228,15 +275,12 @@ impl Database {
                 .collect::<std::result::Result<Vec<_>, _>>()?,
             Some((want, ScopeMainInclude::AllMain, main)) => stmt
                 .query_map(
-                    params![prepared.fts_match, want.as_str(), main.as_str(), sql_limit],
+                    params![prepared.fts_match, want, main, sql_limit],
                     map_ranked_row,
                 )?
                 .collect::<std::result::Result<Vec<_>, _>>()?,
             Some((want, _, _)) => stmt
-                .query_map(
-                    params![prepared.fts_match, want.as_str(), sql_limit],
-                    map_ranked_row,
-                )?
+                .query_map(params![prepared.fts_match, want, sql_limit], map_ranked_row)?
                 .collect::<std::result::Result<Vec<_>, _>>()?,
         };
 
@@ -403,16 +447,40 @@ impl Database {
             hits.iter().map(|h| h.node.id.clone()).collect();
 
         for t in tokens {
-            // Tag exact
-            let mut stmt = self.conn.prepare(
+            // Tag exact. Filter before limiting so other scopes and excluded
+            // node types cannot hide matching tagged notes.
+            let mut tag_sql = String::from(
                 "SELECT n.id, n.node_type, n.title, n.file_path, n.symbol_hash, n.summary,
                         n.content_hash, n.scope, n.created_at, n.updated_at
                  FROM node_tags t
                  JOIN nodes n ON n.id = t.node_id
-                 WHERE lower(t.tag) = ?1
-                 LIMIT 20",
-            )?;
-            let rows = stmt.query_map([t.as_str()], Database::map_node_row)?;
+                 WHERE lower(t.tag) = ?1",
+            );
+            opts.append_type_filter(&mut tag_sql);
+            let scope = opts.scope.as_deref().unwrap_or("");
+            if opts.scope.is_some() {
+                // Empty stored scopes are read as the main scope.
+                tag_sql.push_str(match opts.scope_main {
+                    ScopeMainInclude::Strict => " AND COALESCE(NULLIF(n.scope, ''), 'main') = ?2",
+                    ScopeMainInclude::HubsOnly => {
+                        " AND (COALESCE(NULLIF(n.scope, ''), 'main') = ?2
+                          OR n.id IN ('readme','changelog','roadmap','backlog'))"
+                    }
+                    ScopeMainInclude::AllMain => {
+                        " AND (COALESCE(NULLIF(n.scope, ''), 'main') = ?2
+                          OR COALESCE(NULLIF(n.scope, ''), 'main') = ?3)"
+                    }
+                });
+            }
+            tag_sql.push_str(" LIMIT 20");
+            let bindings: [&dyn rusqlite::ToSql; 3] = [t, &scope, &opts.main_scope];
+            let binding_count = match (&opts.scope, opts.scope_main) {
+                (None, _) => 1,
+                (Some(_), ScopeMainInclude::AllMain) => 3,
+                (Some(_), _) => 2,
+            };
+            let mut stmt = self.conn.prepare(&tag_sql)?;
+            let rows = stmt.query_map(&bindings[..binding_count], Database::map_node_row)?;
             for r in rows {
                 let node = r?;
                 if existing.contains(&node.id)
@@ -551,5 +619,225 @@ mod tests {
         assert!(hits.iter().any(|h| h.node.id == "docs/b"));
         let b = hits.iter().find(|h| h.node.id == "docs/b").unwrap();
         assert!(b.reasons.iter().any(|r| r.starts_with("tag")));
+    }
+
+    fn add_filter_fixture(db: &Database, id: &str, node_type: NodeType, scope: &str) {
+        db.insert_node(&Node {
+            id: id.into(),
+            node_type,
+            title: "Entry".into(),
+            file_path: None,
+            symbol_hash: None,
+            summary: None,
+            content_hash: None,
+            scope: scope.into(),
+            created_at: 1,
+            updated_at: 1,
+        })
+        .unwrap();
+    }
+
+    fn hit_ids(db: &Database, opts: &QueryOptions) -> Vec<String> {
+        let mut ids: Vec<String> = db
+            .search_ranked("consensus", opts)
+            .unwrap()
+            .into_iter()
+            .map(|h| h.node.id)
+            .collect();
+        ids.sort();
+        ids
+    }
+
+    #[test]
+    fn type_filters_apply_before_fts_candidate_limit() {
+        let db = Database::open_in_memory().unwrap();
+        for i in 0..60 {
+            let id = format!("symbol/s{i}");
+            add_filter_fixture(&db, &id, NodeType::Symbol, "main");
+            db.index_fts(
+                &id,
+                "consensus consensus",
+                "consensus consensus consensus",
+                "",
+            )
+            .unwrap();
+        }
+        for (id, ty, scope) in [
+            ("docs/adr", NodeType::Adr, "main"),
+            ("docs/sub", NodeType::Adr, "sub"),
+            ("docs/plan", NodeType::Plan, "sub"),
+            ("readme", NodeType::Concept, "main"),
+        ] {
+            add_filter_fixture(&db, id, ty, scope);
+            db.index_fts(
+                id,
+                "Entry",
+                "consensus and a much longer description of the distributed protocol",
+                "",
+            )
+            .unwrap();
+        }
+
+        let human = QueryOptions {
+            limit: 3,
+            ..QueryOptions::human()
+        };
+        let all_human = QueryOptions::human();
+        assert_eq!(
+            hit_ids(&db, &all_human),
+            ["docs/adr", "docs/plan", "docs/sub", "readme"]
+        );
+        let small = hit_ids(&db, &human);
+        assert_eq!(small.len(), 3);
+        assert!(small.iter().all(|id| !id.starts_with("symbol/")));
+
+        let adr = QueryOptions {
+            include_types: vec![NodeType::Adr],
+            ..QueryOptions::human()
+        };
+        assert_eq!(hit_ids(&db, &adr), ["docs/adr", "docs/sub"]);
+
+        let excluded = QueryOptions {
+            exclude_types: vec![NodeType::Symbol, NodeType::Adr],
+            ..QueryOptions::default()
+        };
+        assert_eq!(hit_ids(&db, &excluded), ["docs/plan", "readme"]);
+
+        for (mode, expected) in [
+            (ScopeMainInclude::Strict, vec!["docs/sub"]),
+            (ScopeMainInclude::HubsOnly, vec!["docs/sub"]),
+            (ScopeMainInclude::AllMain, vec!["docs/adr", "docs/sub"]),
+        ] {
+            let scoped = QueryOptions {
+                scope: Some("sub".into()),
+                scope_main: mode,
+                include_types: vec![NodeType::Adr],
+                ..QueryOptions::default()
+            };
+            assert_eq!(hit_ids(&db, &scoped), expected);
+        }
+        let hubs = QueryOptions {
+            scope: Some("sub".into()),
+            scope_main: ScopeMainInclude::HubsOnly,
+            exclude_types: vec![NodeType::Symbol],
+            ..QueryOptions::default()
+        };
+        assert_eq!(hit_ids(&db, &hubs), ["docs/plan", "docs/sub", "readme"]);
+
+        let symbols = QueryOptions {
+            include_types: vec![NodeType::Symbol],
+            no_symbols: false,
+            ..QueryOptions::human()
+        };
+        let symbol_hits = hit_ids(&db, &symbols);
+        assert_eq!(symbol_hits.len(), 50);
+        assert!(symbol_hits.iter().all(|id| id.starts_with("symbol/")));
+
+        let contradictory = QueryOptions {
+            include_types: vec![NodeType::Symbol],
+            ..QueryOptions::human()
+        };
+        assert!(hit_ids(&db, &contradictory).is_empty());
+        assert!(hit_ids(
+            &db,
+            &QueryOptions {
+                limit: 0,
+                ..QueryOptions::human()
+            }
+        )
+        .is_empty());
+    }
+
+    #[test]
+    fn tag_augmentation_applies_filters_before_limit() {
+        let db = Database::open_in_memory().unwrap();
+        for i in 0..25 {
+            let id = format!("docs/other{i}");
+            add_filter_fixture(&db, &id, NodeType::Concept, "other");
+            db.replace_node_tags(&id, &["consensus".into()]).unwrap();
+        }
+        add_filter_fixture(&db, "docs/symbol-like", NodeType::Symbol, "sub");
+        db.replace_node_tags("docs/symbol-like", &["consensus".into()])
+            .unwrap();
+        add_filter_fixture(&db, "docs/wanted", NodeType::Adr, "sub");
+        db.replace_node_tags("docs/wanted", &["consensus".into()])
+            .unwrap();
+
+        let opts = QueryOptions {
+            scope: Some("sub".into()),
+            scope_main: ScopeMainInclude::Strict,
+            include_types: vec![NodeType::Adr],
+            ..QueryOptions::human()
+        };
+        assert_eq!(hit_ids(&db, &opts), ["docs/wanted"]);
+
+        let human_sub = QueryOptions {
+            scope: Some("sub".into()),
+            scope_main: ScopeMainInclude::AllMain,
+            ..QueryOptions::human()
+        };
+        assert_eq!(hit_ids(&db, &human_sub), ["docs/wanted"]);
+    }
+
+    #[test]
+    fn filtered_search_keeps_unknown_types_as_concepts() {
+        let db = Database::open_in_memory().unwrap();
+        for (i, stored) in [
+            "unknown",
+            "analyses",
+            "change_log",
+            "release_notes",
+            "roadmap",
+            "backlog",
+            "tasklist",
+            "task_list",
+            "todo",
+            "todos",
+            "task",
+            "tasks",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let id = format!("docs/legacy{i}");
+            add_filter_fixture(&db, &id, NodeType::Concept, "main");
+            db.conn
+                .execute(
+                    "UPDATE nodes SET node_type = ?1 WHERE id = ?2",
+                    params![stored, id],
+                )
+                .unwrap();
+            db.index_fts(&id, "Entry", "consensus", "").unwrap();
+        }
+        for ty in [
+            NodeType::Goal,
+            NodeType::Adr,
+            NodeType::Alternative,
+            NodeType::Concept,
+            NodeType::Analysis,
+            NodeType::Symbol,
+            NodeType::Reference,
+            NodeType::EdgeCase,
+            NodeType::Changelog,
+            NodeType::Plan,
+        ] {
+            let included = QueryOptions {
+                include_types: vec![ty],
+                ..QueryOptions::default()
+            };
+            let excluded = QueryOptions {
+                exclude_types: vec![ty],
+                ..QueryOptions::default()
+            };
+            let got_in = db.search_ranked("consensus", &included).unwrap();
+            let got_ex = db.search_ranked("consensus", &excluded).unwrap();
+            for h in &got_in {
+                assert_eq!(h.node.node_type, ty);
+            }
+            for h in &got_ex {
+                assert_ne!(h.node.node_type, ty);
+            }
+            assert_eq!(got_in.len() + got_ex.len(), 12);
+        }
     }
 }

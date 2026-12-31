@@ -20,6 +20,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `query` and `context` now apply node type filters before limiting search candidates, and
+  tag-only matches are also filtered by scope first. A note is no longer missing from results
+  because many code symbols, notes of another type, or notes in another scope matched the same
+  term.
+
 - `scopes import` no longer rewrites WikiLinks inside code samples: fenced blocks opened with
   backticks or tildes (also when indented or longer than three characters) and inline code. Copies made by an
   earlier import keep their rewritten samples until the import is run again with `--force`.
